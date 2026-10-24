@@ -33,14 +33,35 @@ use {
 
 /// Convert the UI representation of a token amount (using the decimals field
 /// defined in its mint) to the raw amount
+///
+/// `NaN` and negative amounts give `0`, and amounts too large for a `u64` give
+/// `u64::MAX`. Use [`try_ui_amount_to_amount`] to reject them instead.
 pub fn ui_amount_to_amount(ui_amount: f64, decimals: u8) -> u64 {
-    (ui_amount * 10_usize.pow(decimals as u32) as f64) as u64
+    (ui_amount * 10_f64.powi(decimals as i32)) as u64
+}
+
+/// Convert the UI representation of a token amount (using the decimals field
+/// defined in its mint) to the raw amount, truncating towards zero
+///
+/// Returns [`ProgramError::InvalidArgument`] if the scaled amount is `NaN`,
+/// negative, or outside the range of a `u64`.
+pub fn try_ui_amount_to_amount(ui_amount: f64, decimals: u8) -> Result<u64, ProgramError> {
+    let amount = ui_amount * 10_f64.powi(decimals as i32);
+    // `u64::MAX as f64` rounds up to 2^64, so the bound itself is out of range
+    if amount.is_nan() || amount < 0.0 || amount >= (u64::MAX as f64) {
+        Err(ProgramError::InvalidArgument)
+    } else {
+        Ok(amount.trunc() as u64)
+    }
 }
 
 /// Convert a raw amount to its UI representation (using the decimals field
 /// defined in its mint)
+///
+/// The result can lose precision, even for amounts below `2^53`. Use
+/// [`amount_to_ui_amount_string`] for an exact value.
 pub fn amount_to_ui_amount(amount: u64, decimals: u8) -> f64 {
-    amount as f64 / 10_usize.pow(decimals as u32) as f64
+    amount as f64 / 10_f64.powi(decimals as i32)
 }
 
 /// Convert a raw amount to its UI representation (using the decimals field
@@ -143,4 +164,87 @@ pub(crate) fn check_auditor_ciphertext(
         return Err(TokenError::ConfidentialTransferBalanceMismatch.into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod ui_amount_tests {
+    use {super::*, proptest::prelude::*};
+
+    #[test]
+    fn large_decimals_do_not_panic() {
+        for decimals in [19u8, 20, 38, 255] {
+            assert_eq!(ui_amount_to_amount(0.0, decimals), 0);
+            assert!(amount_to_ui_amount(1, decimals).is_finite());
+            assert_eq!(try_ui_amount_to_amount(0.0, decimals), Ok(0));
+        }
+    }
+
+    #[test]
+    fn try_conversion_rejects_unrepresentable_input() {
+        assert_eq!(
+            try_ui_amount_to_amount(f64::NAN, 6),
+            Err(ProgramError::InvalidArgument)
+        );
+        assert_eq!(
+            try_ui_amount_to_amount(-1.0, 6),
+            Err(ProgramError::InvalidArgument)
+        );
+        assert_eq!(
+            try_ui_amount_to_amount(f64::INFINITY, 0),
+            Err(ProgramError::InvalidArgument)
+        );
+        assert_eq!(
+            try_ui_amount_to_amount(1e30, 6),
+            Err(ProgramError::InvalidArgument)
+        );
+    }
+
+    #[test]
+    fn upper_bound_is_inclusive() {
+        assert_eq!(
+            try_ui_amount_to_amount(u64::MAX as f64, 0),
+            Err(ProgramError::InvalidArgument)
+        );
+        let below = f64::from_bits((u64::MAX as f64).to_bits() - 1);
+        assert!(try_ui_amount_to_amount(below, 0).is_ok());
+    }
+
+    #[test]
+    fn infallible_conversion_saturates() {
+        assert_eq!(ui_amount_to_amount(f64::NAN, 6), 0);
+        assert_eq!(ui_amount_to_amount(-1.0, 6), 0);
+        assert_eq!(ui_amount_to_amount(1e30, 6), u64::MAX);
+    }
+
+    #[test]
+    fn string_conversion_is_exact_where_f64_is_not() {
+        // 2^53 + 1 is not representable in f64
+        let amount = (1u64 << 53) + 1;
+        assert_eq!(amount_to_ui_amount(amount, 0) as u64, amount - 1);
+        assert_eq!(amount_to_ui_amount_string(amount, 0), amount.to_string());
+    }
+
+    #[test]
+    fn f64_round_trip_is_lossy_below_mantissa_limit() {
+        let amount = 8_284_236_165_268_877u64;
+        assert!(amount < (1u64 << 53));
+        let ui = amount_to_ui_amount(amount, 10);
+        assert_eq!(try_ui_amount_to_amount(ui, 10), Ok(amount + 1));
+    }
+
+    proptest! {
+        #[test]
+        fn string_round_trip_is_exact(
+            amount in 0u64..u64::MAX,
+            decimals in 0u8..=18,
+        ) {
+            let ui = amount_to_ui_amount_string(amount, decimals);
+            prop_assert_eq!(try_ui_amount_into_amount(ui, decimals), Ok(amount));
+        }
+
+        #[test]
+        fn try_conversion_never_panics(ui_amount: f64, decimals: u8) {
+            let _ = try_ui_amount_to_amount(ui_amount, decimals);
+        }
+    }
 }
