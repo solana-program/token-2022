@@ -10801,7 +10801,7 @@ dependencies = [
 
 [[package]]
 name = "spl-token-cli"
-version = "5.7.1"
+version = "6.0.0"
 dependencies = [
  "assert_cmd",
  "async-trait",
