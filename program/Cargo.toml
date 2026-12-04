@@ -51,7 +51,7 @@ spl-token-metadata-interface = "1.0.0"
 spl-transfer-hook-interface = { version = "2.1.0" }
 
 [dev-dependencies]
-mollusk-svm = "0.17"
+mollusk-svm = "0.18"
 proptest = "1.11"
 solana-account = { version = "5.0.0", features = ["wincode"] }
 solana-rent = { version = "4.0.0", features = ["wincode"] }
