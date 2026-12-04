@@ -205,18 +205,19 @@ export function isAccountExtension(e: ExtensionType): boolean {
     }
 }
 
-export function getAccountTypeOfMintType(e: ExtensionType): ExtensionType {
+export function getAccountTypeOfMintType(e: ExtensionType): ExtensionType[] {
     switch (e) {
         case ExtensionType.TransferFeeConfig:
-            return ExtensionType.TransferFeeAmount;
+            return [ExtensionType.TransferFeeAmount];
         case ExtensionType.ConfidentialTransferMint:
-            return ExtensionType.ConfidentialTransferAccount;
+            return [ExtensionType.ConfidentialTransferAccount];
         case ExtensionType.NonTransferable:
-            return ExtensionType.NonTransferableAccount;
+            // The program also initializes `ImmutableOwner` on accounts of a non-transferable mint.
+            return [ExtensionType.NonTransferableAccount, ExtensionType.ImmutableOwner];
         case ExtensionType.TransferHook:
-            return ExtensionType.TransferHookAccount;
+            return [ExtensionType.TransferHookAccount];
         case ExtensionType.PausableConfig:
-            return ExtensionType.PausableAccount;
+            return [ExtensionType.PausableAccount];
         case ExtensionType.TransferFeeAmount:
         case ExtensionType.ConfidentialTransferAccount:
         case ExtensionType.CpiGuard:
@@ -238,7 +239,7 @@ export function getAccountTypeOfMintType(e: ExtensionType): ExtensionType {
         case ExtensionType.ScaledUiAmountConfig:
         case ExtensionType.PausableAccount:
         case ExtensionType.PermissionedBurn:
-            return ExtensionType.Uninitialized;
+            return [ExtensionType.Uninitialized];
     }
 }
 
@@ -315,11 +316,7 @@ export function getExtensionTypes(tlvData: Buffer): ExtensionType[] {
 
 export function getAccountLenForMint(mint: Mint): number {
     const extensionTypes = getExtensionTypes(mint.tlvData);
-    const accountExtensions = extensionTypes.map(getAccountTypeOfMintType);
-    // The program also initializes `ImmutableOwner` on accounts of a non-transferable mint.
-    if (extensionTypes.includes(ExtensionType.NonTransferable)) {
-        accountExtensions.push(ExtensionType.ImmutableOwner);
-    }
+    const accountExtensions = extensionTypes.flatMap(getAccountTypeOfMintType);
     return getAccountLen(accountExtensions);
 }
 
