@@ -6,6 +6,7 @@ import {
     ExtensionType,
     getAccountLen,
     getAccountLenForMint,
+    getAccountTypeOfMintType,
     getExtensionTypes,
     getMintLen,
     MULTISIG_SIZE,
@@ -77,6 +78,20 @@ describe('extension type parsing', () => {
         ]) {
             expect(() => getExtensionTypes(Buffer.concat([tlvData, header]))).to.throw(RangeError);
         }
+    });
+
+    it('maps a non-transferable mint to both required account extensions', () => {
+        expect(getAccountTypeOfMintType(ExtensionType.NonTransferable)).to.deep.equal([
+            ExtensionType.NonTransferableAccount,
+            ExtensionType.ImmutableOwner,
+        ]);
+    });
+
+    it('maps other mint extensions to a single account extension', () => {
+        expect(getAccountTypeOfMintType(ExtensionType.TransferFeeConfig)).to.deep.equal([
+            ExtensionType.TransferFeeAmount,
+        ]);
+        expect(getAccountTypeOfMintType(ExtensionType.MetadataPointer)).to.deep.equal([ExtensionType.Uninitialized]);
     });
 
     it('calculates token account space for a mint padded to avoid the multisig size', () => {
