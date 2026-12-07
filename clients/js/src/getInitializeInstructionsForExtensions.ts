@@ -1,4 +1,4 @@
-import { Address, Instruction, isNone, isOption, TransactionSigner, wrapNullable } from '@solana/kit';
+import { Address, HasAddress, Instruction, isNone, isOption, TransactionSigner, wrapNullable } from '@solana/kit';
 import type { InstructionAccountInput, InstructionSignerInput } from '@solana/kit/program-client-core';
 
 import {
@@ -35,6 +35,7 @@ import {
 export function getPreInitializeInstructionsForMintExtensions(
     mint: Address,
     extensions: ExtensionArgs[],
+    config?: { programAddress?: Address | HasAddress },
 ): Instruction[] {
     return extensions.flatMap(extension => {
         switch (extension.__kind) {
@@ -43,7 +44,7 @@ export function getPreInitializeInstructionsForMintExtensions(
                     getInitializeConfidentialTransferMintInstruction({
                         mint,
                         ...extension,
-                    }),
+                    }, config),
                 ];
             case 'ConfidentialMintBurn':
                 return [
@@ -51,14 +52,14 @@ export function getPreInitializeInstructionsForMintExtensions(
                         mint,
                         supplyElgamalPubkey: extension.supplyElgamalPubkey,
                         decryptableSupply: extension.decryptableSupply,
-                    }),
+                    }, config),
                 ];
             case 'DefaultAccountState':
                 return [
                     getInitializeDefaultAccountStateInstruction({
                         mint,
                         state: extension.state,
-                    }),
+                    }, config),
                 ];
             case 'TransferFeeConfig':
                 return [
@@ -68,7 +69,7 @@ export function getPreInitializeInstructionsForMintExtensions(
                         withdrawWithheldAuthority: extension.withdrawWithheldAuthority,
                         transferFeeBasisPoints: extension.newerTransferFee.transferFeeBasisPoints,
                         maximumFee: extension.newerTransferFee.maximumFee,
-                    }),
+                    }, config),
                 ];
             case 'MetadataPointer':
                 return [
@@ -76,7 +77,7 @@ export function getPreInitializeInstructionsForMintExtensions(
                         mint,
                         authority: extension.authority,
                         metadataAddress: extension.metadataAddress,
-                    }),
+                    }, config),
                 ];
             case 'InterestBearingConfig':
                 return [
@@ -84,7 +85,7 @@ export function getPreInitializeInstructionsForMintExtensions(
                         mint,
                         rateAuthority: extension.rateAuthority,
                         rate: extension.currentRate,
-                    }),
+                    }, config),
                 ];
             case 'ScaledUiAmountConfig':
                 return [
@@ -92,14 +93,14 @@ export function getPreInitializeInstructionsForMintExtensions(
                         mint,
                         authority: extension.authority,
                         multiplier: extension.multiplier,
-                    }),
+                    }, config),
                 ];
             case 'PausableConfig':
                 return [
                     getInitializePausableConfigInstruction({
                         mint,
                         authority: extension.authority,
-                    }),
+                    }, config),
                 ];
             case 'PermissionedBurn': {
                 const authority = isOption(extension.authority)
@@ -112,7 +113,7 @@ export function getPreInitializeInstructionsForMintExtensions(
                     getInitializePermissionedBurnInstruction({
                         mint,
                         authority: authority.value,
-                    }),
+                    }, config),
                 ];
             }
             case 'GroupPointer':
@@ -121,7 +122,7 @@ export function getPreInitializeInstructionsForMintExtensions(
                         mint,
                         authority: extension.authority,
                         groupAddress: extension.groupAddress,
-                    }),
+                    }, config),
                 ];
             case 'GroupMemberPointer':
                 return [
@@ -129,40 +130,40 @@ export function getPreInitializeInstructionsForMintExtensions(
                         mint,
                         authority: extension.authority,
                         memberAddress: extension.memberAddress,
-                    }),
+                    }, config),
                 ];
             case 'NonTransferable':
-                return getInitializeNonTransferableMintInstruction({ mint });
+                return getInitializeNonTransferableMintInstruction({ mint }, config);
             case 'TransferHook':
                 return [
                     getInitializeTransferHookInstruction({
                         mint,
                         authority: extension.authority,
                         programId: extension.programId,
-                    }),
+                    }, config),
                 ];
             case 'PermanentDelegate':
                 return getInitializePermanentDelegateInstruction({
                     mint,
                     delegate: extension.delegate,
-                });
+                }, config);
             case 'ConfidentialTransferFee':
                 return [
                     getInitializeConfidentialTransferFeeInstruction({
                         mint,
                         authority: extension.authority,
                         withdrawWithheldAuthorityElGamalPubkey: extension.elgamalPubkey,
-                    }),
+                    }, config),
                 ];
             case 'MintCloseAuthority':
                 return getInitializeMintCloseAuthorityInstruction({
                     closeAuthority: extension.closeAuthority,
                     mint,
-                });
+                }, config);
             default:
                 return [];
         }
-    });
+    }, config);
 }
 
 /**
@@ -174,6 +175,7 @@ export function getPostInitializeInstructionsForMintExtensions(
     mint: Address,
     authority: TransactionSigner,
     extensions: ExtensionArgs[],
+    config?: { programAddress?: Address | HasAddress },
 ): Instruction[] {
     return extensions.flatMap((extension): Instruction[] => {
         switch (extension.__kind) {
@@ -194,7 +196,7 @@ export function getPostInitializeInstructionsForMintExtensions(
                         name: extension.name,
                         symbol: extension.symbol,
                         uri: extension.uri,
-                    }),
+                    }, config),
                 ];
             case 'TokenGroup':
                 return [
@@ -206,12 +208,12 @@ export function getPostInitializeInstructionsForMintExtensions(
                         mint,
                         mintAuthority: authority,
                         maxSize: extension.maxSize,
-                    }),
+                    }, config),
                 ];
             default:
                 return [];
         }
-    });
+    }, config);
 }
 
 /**
