@@ -78,7 +78,7 @@ export async function getCreateMintInstructionPlan(
                 programAddress: config?.systemProgram,
             },
         ),
-        ...getPreInitializeInstructionsForMintExtensions(input.newMint.address, extensions),
+        ...getPreInitializeInstructionsForMintExtensions(input.newMint.address, extensions, { programAddress: config?.tokenProgram }),
         getInitializeMintInstruction(
             {
                 mint: input.newMint.address,
@@ -90,6 +90,6 @@ export async function getCreateMintInstructionPlan(
                 programAddress: config?.tokenProgram,
             },
         ),
-        ...getPostInitializeInstructionsForMintExtensions(input.newMint.address, input.mintAuthority, extensions),
+        ...getPostInitializeInstructionsForMintExtensions(input.newMint.address, input.mintAuthority, extensions, { programAddress: config?.tokenProgram }),
     ]);
 }
