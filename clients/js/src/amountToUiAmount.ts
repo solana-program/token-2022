@@ -5,7 +5,7 @@ import {
 } from '@solana/kit/program-client-core';
 import { fetchSysvarClock } from '@solana/sysvars';
 
-import { fetchMint } from './generated';
+import { fetchMint, type Mint } from './generated';
 
 // Constants
 const ONE_IN_BASIS_POINTS = 10000;
@@ -376,6 +376,18 @@ export async function amountToUiAmountForMintWithoutSimulation(
 ): Promise<string> {
     const accountInfo = await fetchMint(rpc, getAddressFromResolvedInstructionAccount('mint', mint));
     const extensions = unwrapOption(accountInfo.data.extensions);
+    const needsTimestamp = extensions?.some(ext => ext.__kind === 'InterestBearingConfig' || ext.__kind === 'ScaledUiAmountConfig');
+    const timestamp = needsTimestamp ? await getSysvarClockTimestamp(rpc) : undefined;
+    return amountToUiAmountForDecodedMint(accountInfo.data, amount, timestamp);
+}
+
+/** Pure conversion from caller-supplied mint state; time-dependent mints require an explicit timestamp. */
+export function amountToUiAmountForDecodedMint(
+    mint: Mint,
+    amount: bigint,
+    timestamp?: UnixTimestamp,
+): string {
+    const extensions = unwrapOption(mint.extensions);
 
     // Check for interest bearing mint extension
     const interestBearingMintConfigState = extensions?.find(ext => ext.__kind === 'InterestBearingConfig');
@@ -385,17 +397,16 @@ export async function amountToUiAmountForMintWithoutSimulation(
 
     // If no special extension, do standard conversion
     if (!interestBearingMintConfigState && !scaledUiAmountConfig) {
-        return amountToUiAmountStringTrimmed(amount, accountInfo.data.decimals);
+        return amountToUiAmountStringTrimmed(amount, mint.decimals);
     }
 
-    // Get timestamp if needed for special mint types
-    const timestamp = await getSysvarClockTimestamp(rpc);
+    if (timestamp === undefined) throw new Error('Timestamp required for a time-dependent mint');
 
     // Handle interest bearing mint
     if (interestBearingMintConfigState) {
         return amountToUiAmountForInterestBearingMintWithoutSimulation(
             amount,
-            accountInfo.data.decimals,
+            mint.decimals,
             Number(timestamp),
             Number(interestBearingMintConfigState.lastUpdateTimestamp),
             Number(interestBearingMintConfigState.initializationTimestamp),
@@ -411,7 +422,7 @@ export async function amountToUiAmountForMintWithoutSimulation(
         if (timestamp >= scaledUiAmountConfig.newMultiplierEffectiveTimestamp) {
             multiplier = scaledUiAmountConfig.newMultiplier;
         }
-        return amountToUiAmountForScaledUiAmountMintWithoutSimulation(amount, accountInfo.data.decimals, multiplier);
+        return amountToUiAmountForScaledUiAmountMintWithoutSimulation(amount, mint.decimals, multiplier);
     }
 
     // This should never happen due to the conditions above
@@ -434,6 +445,18 @@ export async function uiAmountToAmountForMintWithoutSimulation(
 ): Promise<bigint> {
     const accountInfo = await fetchMint(rpc, getAddressFromResolvedInstructionAccount('mint', mint));
     const extensions = unwrapOption(accountInfo.data.extensions);
+    const needsTimestamp = extensions?.some(ext => ext.__kind === 'InterestBearingConfig' || ext.__kind === 'ScaledUiAmountConfig');
+    const timestamp = needsTimestamp ? await getSysvarClockTimestamp(rpc) : undefined;
+    return uiAmountToAmountForDecodedMint(accountInfo.data, uiAmount, timestamp);
+}
+
+/** Pure conversion from caller-supplied mint state; time-dependent mints require an explicit timestamp. */
+export function uiAmountToAmountForDecodedMint(
+    mint: Mint,
+    uiAmount: string,
+    timestamp?: UnixTimestamp,
+): bigint {
+    const extensions = unwrapOption(mint.extensions);
 
     // Check for interest bearing mint extension
     const interestBearingMintConfigState = extensions?.find(ext => ext.__kind === 'InterestBearingConfig');
@@ -443,17 +466,16 @@ export async function uiAmountToAmountForMintWithoutSimulation(
 
     // If no special extension, do standard conversion
     if (!interestBearingMintConfigState && !scaledUiAmountConfig) {
-        return uiAmountStringToAmount(uiAmount, accountInfo.data.decimals);
+        return uiAmountStringToAmount(uiAmount, mint.decimals);
     }
 
-    // Get timestamp if needed for special mint types
-    const timestamp = await getSysvarClockTimestamp(rpc);
+    if (timestamp === undefined) throw new Error('Timestamp required for a time-dependent mint');
 
     // Handle interest bearing mint
     if (interestBearingMintConfigState) {
         return uiAmountToAmountForInterestBearingMintWithoutSimulation(
             uiAmount,
-            accountInfo.data.decimals,
+            mint.decimals,
             Number(timestamp),
             Number(interestBearingMintConfigState.lastUpdateTimestamp),
             Number(interestBearingMintConfigState.initializationTimestamp),
@@ -469,7 +491,7 @@ export async function uiAmountToAmountForMintWithoutSimulation(
         if (timestamp >= scaledUiAmountConfig.newMultiplierEffectiveTimestamp) {
             multiplier = scaledUiAmountConfig.newMultiplier;
         }
-        return uiAmountToAmountForScaledUiAmountMintWithoutSimulation(uiAmount, accountInfo.data.decimals, multiplier);
+        return uiAmountToAmountForScaledUiAmountMintWithoutSimulation(uiAmount, mint.decimals, multiplier);
     }
 
     // This should never happen due to the conditions above
