@@ -1,7 +1,7 @@
 import { Account, address, generateKeyPairSigner, none, some } from '@solana/kit';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
-import { Mint, extension, fetchMint } from '../src';
+import { Mint, extension, fetchMint, getCreateMintInstructionPlan } from '../src';
 import { createTestClient } from './_setup';
 
 it('creates and initializes a new mint account', async () => {
@@ -120,4 +120,32 @@ it('creates a new mint account with extensions', async () => {
             extensions: some([mintCloseAuthorityExtension]),
         },
     });
+});
+
+it('rejects TokenGroupMember initialization before requesting rent', async () => {
+    const [payer, mint, group] = await Promise.all([
+        generateKeyPairSigner(),
+        generateKeyPairSigner(),
+        generateKeyPairSigner(),
+    ]);
+    const getMinimumBalance = vi.fn(async () => 1_500_000n);
+
+    await expect(
+        getCreateMintInstructionPlan(
+            { getMinimumBalance },
+            {
+                payer,
+                newMint: mint,
+                mintAuthority: payer,
+                extensions: [
+                    extension('TokenGroupMember', {
+                        mint: mint.address,
+                        group: group.address,
+                        memberNumber: 1n,
+                    }),
+                ],
+            },
+        ),
+    ).rejects.toThrow('TokenGroupMember initialization requires a group update authority');
+    expect(getMinimumBalance).not.toHaveBeenCalled();
 });
