@@ -37,7 +37,7 @@ export type CreateMintInstructionPlanInput = {
     mintAuthority: TransactionSigner;
     /** The optional freeze authority/multisignature of the mint. */
     freezeAuthority?: OptionOrNullable<Address | HasAddress>;
-    /** The optional mint extensions to initialize on the account. */
+    /** Optional mint extensions to initialize. TokenGroupMember must be initialized separately. */
     extensions?: ExtensionArgs[];
     /**
      * Optional override for the amount of Lamports to fund the mint account with.
@@ -57,6 +57,11 @@ export async function getCreateMintInstructionPlan(
     config?: CreateMintInstructionPlanConfig,
 ): Promise<InstructionPlan> {
     const extensions = input.extensions ?? [];
+    if (extensions.some(extension => extension.__kind === 'TokenGroupMember')) {
+        throw new Error(
+            'TokenGroupMember initialization requires a group update authority. Initialize it separately with getInitializeTokenGroupMemberInstruction.',
+        );
+    }
     // The account is allocated without the post-initialize extensions (which
     // reallocate the account as needed). `undefined` (no extensions) must be
     // preserved so the size omits the extension TLV prefix entirely.
