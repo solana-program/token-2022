@@ -135,6 +135,41 @@ function isTokenAccountData(data: ReadonlyUint8Array, tokenProgram: Address): bo
     return data.length > tokenSize && data.length !== getMultisigSize() && data[tokenSize] === TOKEN_2022_ACCOUNT_TYPE;
 }
 
+export type TokenTransferDestinationObservation = {
+    mint: Address;
+    recipient: Address;
+    destination: Address;
+    recipientExists: boolean;
+    destinationExists: boolean;
+    isAssociatedTokenAccount: boolean;
+    policy: {
+        allowOffCurve: boolean;
+        allowUnfundedRecipient: boolean;
+        allowNonAssociatedTokenAccount: boolean;
+        allowMissingAssociatedTokenAccount: boolean;
+        programOwner: Address;
+        tokenProgram: Address;
+    };
+};
+
+export type TokenTransferDestinationReview =
+    | { status: 'accepted'; observation: TokenTransferDestinationObservation }
+    | { status: 'rejected'; destination: Address; recipient: Address; details: InvalidTokenTransferDestinationDetails };
+
+/** Read-only review; transport/decode errors propagate rather than being classified as policy rejections. */
+export async function reviewTokenTransferDestination(
+    rpc: Rpc<GetAccountInfoApi>,
+    input: AssertValidTokenTransferDestinationInput,
+    config?: AssertValidTokenTransferDestinationConfig,
+): Promise<TokenTransferDestinationReview> {
+    try {
+        return { status: 'accepted', observation: await inspectTokenTransferDestination(rpc, input, config) };
+    } catch (error) {
+        if (!(error instanceof InvalidTokenTransferDestinationError)) throw error;
+        return { status: 'rejected', destination: error.destination, recipient: error.recipient, details: error.details };
+    }
+}
+
 /**
  * Asserts that `recipient` can safely receive a transfer of `mint` at `destination` by fetching both
  * accounts. By default, `destination` must be the recipient's associated token account for `mint`, matching
@@ -164,6 +199,14 @@ export async function assertValidTokenTransferDestination(
     input: AssertValidTokenTransferDestinationInput,
     config?: AssertValidTokenTransferDestinationConfig,
 ): Promise<void> {
+    await inspectTokenTransferDestination(rpc, input, config);
+}
+
+async function inspectTokenTransferDestination(
+    rpc: Rpc<GetAccountInfoApi>,
+    input: AssertValidTokenTransferDestinationInput,
+    config?: AssertValidTokenTransferDestinationConfig,
+): Promise<TokenTransferDestinationObservation> {
     const mint = getAddressFromResolvedInstructionAccount('mint', input.mint);
     const destination = getAddressFromResolvedInstructionAccount('destination', input.destination);
     const recipient = getAddressFromResolvedInstructionAccount('recipient', input.recipient);
@@ -212,6 +255,12 @@ export async function assertValidTokenTransferDestination(
     }
 
     const isAssociatedTokenAccount = destination === ata;
+    const observation = {
+        mint, recipient, destination, recipientExists: recipientAccount.exists,
+        destinationExists: destinationAccount.exists, isAssociatedTokenAccount,
+        policy: { allowOffCurve, allowUnfundedRecipient, allowNonAssociatedTokenAccount,
+            allowMissingAssociatedTokenAccount, programOwner, tokenProgram },
+    };
     if (!isAssociatedTokenAccount && !allowNonAssociatedTokenAccount) {
         throw new InvalidTokenTransferDestinationError(
             `Refusing to transfer tokens to ${destination}: it is not the associated token account of ${recipient} for mint ${mint} (ATA is: ${ata}). To send to another token account owned by the recipient, pass { allowNonAssociatedTokenAccount: true }.`,
@@ -222,7 +271,7 @@ export async function assertValidTokenTransferDestination(
     }
 
     if (!destinationAccount.exists) {
-        if (isAssociatedTokenAccount && allowMissingAssociatedTokenAccount) return;
+        if (isAssociatedTokenAccount && allowMissingAssociatedTokenAccount) return observation;
         throw new InvalidTokenTransferDestinationError(
             isAssociatedTokenAccount
                 ? `Refusing to transfer tokens to ${destination}: the associated token account has no account on-chain yet. To create it as part of the transfer, pass { allowMissingAssociatedTokenAccount: true }.`
@@ -269,4 +318,5 @@ export async function assertValidTokenTransferDestination(
             { reason: 'frozen' },
         );
     }
+    return observation;
 }
