@@ -1961,10 +1961,25 @@ dependencies = [
  "cpufeatures 0.2.17",
  "curve25519-dalek-derive",
  "digest 0.10.7",
- "fiat-crypto",
+ "fiat-crypto 0.2.9",
  "rand_core 0.6.4",
  "rustc_version",
  "serde",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "curve25519-dalek"
+version = "5.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
+dependencies = [
+ "cfg-if 1.0.4",
+ "cpufeatures 0.3.0",
+ "curve25519-dalek-derive",
+ "fiat-crypto 0.3.0",
+ "rustc_version",
  "subtle",
  "zeroize",
 ]
@@ -2564,6 +2579,12 @@ name = "fiat-crypto"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
+
+[[package]]
+name = "fiat-crypto"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "filetime"
@@ -10929,7 +10950,7 @@ name = "spl-token-confidential-transfer-ciphertext-arithmetic"
 version = "0.5.1"
 dependencies = [
  "bytemuck",
- "curve25519-dalek 4.1.3",
+ "curve25519-dalek 5.1.0",
  "solana-curve25519",
  "solana-zk-sdk 8.1.0",
  "solana-zk-sdk-pod",
@@ -10980,7 +11001,7 @@ dependencies = [
 name = "spl-token-confidential-transfer-proof-generation"
 version = "0.7.0"
 dependencies = [
- "curve25519-dalek 4.1.3",
+ "curve25519-dalek 5.1.0",
  "solana-zk-elgamal-proof-interface 1.0.0",
  "solana-zk-sdk 8.1.0",
  "solana-zk-sdk-pod",
@@ -10991,7 +11012,7 @@ dependencies = [
 name = "spl-token-confidential-transfer-proof-test"
 version = "0.0.1"
 dependencies = [
- "curve25519-dalek 4.1.3",
+ "curve25519-dalek 5.1.0",
  "solana-zk-elgamal-proof-interface 1.0.0",
  "solana-zk-sdk 8.1.0",
  "spl-token-confidential-transfer-proof-extraction 0.7.0",
