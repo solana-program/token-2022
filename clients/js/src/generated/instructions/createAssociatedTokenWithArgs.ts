@@ -160,7 +160,7 @@ export type CreateAssociatedTokenWithArgsAsyncInput<
     systemProgram?: TAccountSystemProgram;
     /** Token program. */
     tokenProgram?: TAccountTokenProgram;
-    /** Optional rent sysvar. Included by default unless `omitRentSysvar` is set. */
+    /** Optional rent sysvar. */
     rentSysvar?: TAccountRentSysvar;
     mode: CreateAssociatedTokenWithArgsInstructionDataArgs['mode'];
     bump?: CreateAssociatedTokenWithArgsInstructionDataArgs['bump'];
@@ -304,7 +304,7 @@ export type CreateAssociatedTokenWithArgsInput<
     systemProgram?: TAccountSystemProgram;
     /** Token program. */
     tokenProgram?: TAccountTokenProgram;
-    /** Optional rent sysvar. Included by default unless `omitRentSysvar` is set. */
+    /** Optional rent sysvar. */
     rentSysvar?: TAccountRentSysvar;
     mode: CreateAssociatedTokenWithArgsInstructionDataArgs['mode'];
     bump?: CreateAssociatedTokenWithArgsInstructionDataArgs['bump'];
@@ -433,7 +433,7 @@ export type ParsedCreateAssociatedTokenWithArgsInstruction<
         systemProgram: TAccountMetas[4];
         /** Token program. */
         tokenProgram: TAccountMetas[5];
-        /** Optional rent sysvar. Included by default unless `omitRentSysvar` is set. */
+        /** Optional rent sysvar. */
         rentSysvar?: TAccountMetas[6] | undefined;
     };
     data: CreateAssociatedTokenWithArgsInstructionData;

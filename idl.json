@@ -14882,7 +14882,7 @@
                             "isWritable": false,
                             "isSigner": false,
                             "isOptional": true,
-                            "docs": ["Optional rent sysvar. Included by default unless `omitRentSysvar` is set."],
+                            "docs": ["Optional rent sysvar."],
                             "defaultValue": {
                                 "kind": "conditionalValueNode",
                                 "condition": {
