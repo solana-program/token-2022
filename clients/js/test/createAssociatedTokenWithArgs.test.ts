@@ -232,20 +232,21 @@ it('rejects a non-canonical bump hint', async () => {
 });
 
 it('creates an associated token account without the optional rent sysvar account', async () => {
-    // Given a mint account, a token owner, and a 6-account instruction omitting rentSysvar.
+    // Given a mint account and a token owner.
     const client = await createTestClient();
     const { mint, owner, ata } = await createMintAndOwner(client);
-    const ixWithRent = await getCreateAssociatedTokenWithArgsInstructionAsync({
-        payer: client.payer,
+
+    // When we create the associated token account with omitRentSysvar enabled.
+    const instruction = await client.associatedToken.instructions.createAssociatedTokenWithArgs({
         owner: owner.address,
         mint: mint.address,
         mode: CreateMode.Idempotent,
+        omitRentSysvar: true,
     });
+    expect(instruction.accounts).toHaveLength(6);
+    await client.sendTransaction([instruction]);
 
-    // When we send the 6-account instruction without the rent sysvar.
-    await client.sendTransaction([{ ...ixWithRent, accounts: ixWithRent.accounts.slice(0, 6) }]);
-
-    // Then the associated token account is created.
+    // Then the associated token account is created via the on-chain rent syscall.
     expect((await fetchToken(client.rpc, ata[0])).data.owner).toBe(owner.address);
 });
 
@@ -444,26 +445,73 @@ it('falls back to bump 0 when ata is passed as a plain address', async () => {
     expect(asyncInstruction.data).toEqual(Uint8Array.from([3, 1, 0, 170, 0, 0, 0]));
 });
 
-it('parses a 6-account instruction without rentSysvar', async () => {
+it('builds and parses a 6-account instruction when omitRentSysvar is true', async () => {
     const [payer, owner, mint] = await Promise.all([
         generateKeyPairSigner(),
         generateKeyPairSigner(),
         generateKeyPairSigner(),
     ]);
-    const instruction = await getCreateAssociatedTokenWithArgsInstructionAsync({
+    const ata = await findAssociatedTokenPda({
+        owner: owner.address,
+        mint: mint.address,
+        tokenProgram: TOKEN_2022_PROGRAM_ADDRESS,
+    });
+    const baseInput = {
         payer,
         owner: owner.address,
         mint: mint.address,
         mode: CreateMode.Idempotent,
-    });
-    const withoutRent = {
-        ...instruction,
-        accounts: instruction.accounts.slice(0, 6),
     };
 
-    const parsed = parseCreateAssociatedTokenWithArgsInstruction(withoutRent);
+    const defaultInstruction = await getCreateAssociatedTokenWithArgsInstructionAsync(baseInput);
+    const omitFalseInstruction = await getCreateAssociatedTokenWithArgsInstructionAsync({
+        ...baseInput,
+        omitRentSysvar: false,
+    });
+    expect(omitFalseInstruction).toEqual(defaultInstruction);
+
+    const syncInstruction = getCreateAssociatedTokenWithArgsInstruction({ ...baseInput, ata, omitRentSysvar: true });
+    const asyncInstruction = await getCreateAssociatedTokenWithArgsInstructionAsync({
+        ...baseInput,
+        omitRentSysvar: true,
+    });
+    expect(asyncInstruction).toEqual(syncInstruction);
+    expect(asyncInstruction.accounts).toHaveLength(6);
+    expect(asyncInstruction.data).toEqual(defaultInstruction.data);
+
+    const parsed = parseCreateAssociatedTokenWithArgsInstruction(asyncInstruction);
     expect(parsed.accounts.rentSysvar).toBeUndefined();
     expect(parsed.data.mode).toBe(CreateMode.Idempotent);
+});
+
+it('keeps an explicit rentSysvar even when omitRentSysvar is true', async () => {
+    const [payer, owner, mint] = await Promise.all([
+        generateKeyPairSigner(),
+        generateKeyPairSigner(),
+        generateKeyPairSigner(),
+    ]);
+    const ata = await findAssociatedTokenPda({
+        owner: owner.address,
+        mint: mint.address,
+        tokenProgram: TOKEN_2022_PROGRAM_ADDRESS,
+    });
+    const input = {
+        payer,
+        owner: owner.address,
+        mint: mint.address,
+        mode: CreateMode.Idempotent,
+        omitRentSysvar: true,
+        rentSysvar: SYSVAR_RENT_ADDRESS,
+    };
+
+    const syncInstruction = getCreateAssociatedTokenWithArgsInstruction({ ...input, ata });
+    const asyncInstruction = await getCreateAssociatedTokenWithArgsInstructionAsync(input);
+    expect(asyncInstruction).toEqual(syncInstruction);
+    expect(asyncInstruction.accounts).toHaveLength(7);
+    expect(asyncInstruction.accounts[6]).toEqual({
+        address: SYSVAR_RENT_ADDRESS,
+        role: AccountRole.READONLY,
+    });
 });
 
 it('rejects parsing instructions with fewer than 6 accounts or an invalid mode byte', async () => {

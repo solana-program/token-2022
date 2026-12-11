@@ -134,6 +134,11 @@ export function getCreateAssociatedTokenWithArgsInstructionDataCodec(): FixedSiz
     );
 }
 
+export type CreateAssociatedTokenWithArgsInstructionExtraArgs = {
+    /** Omits the optional rent sysvar account so the program uses the `Rent::get()` syscall instead (saves one account key in the transaction at a small compute cost). Ignored if `rentSysvar` is provided explicitly. */
+    omitRentSysvar?: boolean;
+};
+
 export type CreateAssociatedTokenWithArgsAsyncInput<
     TAccountPayer extends InstructionSignerInput = InstructionSignerInput,
     TAccountAta extends InstructionAccountInput = InstructionAccountInput,
@@ -155,11 +160,12 @@ export type CreateAssociatedTokenWithArgsAsyncInput<
     systemProgram?: TAccountSystemProgram;
     /** Token program. */
     tokenProgram?: TAccountTokenProgram;
-    /** Optional rent sysvar. */
+    /** Optional rent sysvar. Included by default unless `omitRentSysvar` is set. */
     rentSysvar?: TAccountRentSysvar;
     mode: CreateAssociatedTokenWithArgsInstructionDataArgs['mode'];
     bump?: CreateAssociatedTokenWithArgsInstructionDataArgs['bump'];
     accountLen?: CreateAssociatedTokenWithArgsInstructionDataArgs['accountLen'];
+    omitRentSysvar?: CreateAssociatedTokenWithArgsInstructionExtraArgs['omitRentSysvar'];
 };
 
 export async function getCreateAssociatedTokenWithArgsInstructionAsync<
@@ -238,9 +244,14 @@ export async function getCreateAssociatedTokenWithArgsInstructionAsync<
         accounts.systemProgram.value =
             '11111111111111111111111111111111' as Address<'11111111111111111111111111111111'>;
     }
+    if (!args.omitRentSysvar) {
+        args.omitRentSysvar = false;
+    }
     if (!accounts.rentSysvar.value) {
-        accounts.rentSysvar.value =
-            'SysvarRent111111111111111111111111111111111' as Address<'SysvarRent111111111111111111111111111111111'>;
+        if (!args.omitRentSysvar) {
+            accounts.rentSysvar.value =
+                'SysvarRent111111111111111111111111111111111' as Address<'SysvarRent111111111111111111111111111111111'>;
+        }
     }
     if (!args.bump) {
         args.bump = resolveAssociatedTokenBump(resolverScope);
@@ -293,11 +304,12 @@ export type CreateAssociatedTokenWithArgsInput<
     systemProgram?: TAccountSystemProgram;
     /** Token program. */
     tokenProgram?: TAccountTokenProgram;
-    /** Optional rent sysvar. */
+    /** Optional rent sysvar. Included by default unless `omitRentSysvar` is set. */
     rentSysvar?: TAccountRentSysvar;
     mode: CreateAssociatedTokenWithArgsInstructionDataArgs['mode'];
     bump?: CreateAssociatedTokenWithArgsInstructionDataArgs['bump'];
     accountLen?: CreateAssociatedTokenWithArgsInstructionDataArgs['accountLen'];
+    omitRentSysvar?: CreateAssociatedTokenWithArgsInstructionExtraArgs['omitRentSysvar'];
 };
 
 export function getCreateAssociatedTokenWithArgsInstruction<
@@ -364,9 +376,14 @@ export function getCreateAssociatedTokenWithArgsInstruction<
         accounts.systemProgram.value =
             '11111111111111111111111111111111' as Address<'11111111111111111111111111111111'>;
     }
+    if (!args.omitRentSysvar) {
+        args.omitRentSysvar = false;
+    }
     if (!accounts.rentSysvar.value) {
-        accounts.rentSysvar.value =
-            'SysvarRent111111111111111111111111111111111' as Address<'SysvarRent111111111111111111111111111111111'>;
+        if (!args.omitRentSysvar) {
+            accounts.rentSysvar.value =
+                'SysvarRent111111111111111111111111111111111' as Address<'SysvarRent111111111111111111111111111111111'>;
+        }
     }
     if (!args.bump) {
         args.bump = resolveAssociatedTokenBump(resolverScope);
@@ -416,7 +433,7 @@ export type ParsedCreateAssociatedTokenWithArgsInstruction<
         systemProgram: TAccountMetas[4];
         /** Token program. */
         tokenProgram: TAccountMetas[5];
-        /** Optional rent sysvar. */
+        /** Optional rent sysvar. Included by default unless `omitRentSysvar` is set. */
         rentSysvar?: TAccountMetas[6] | undefined;
     };
     data: CreateAssociatedTokenWithArgsInstructionData;
