@@ -28,14 +28,18 @@ import { addSelfPlanAndSendFunctions, type SelfPlanAndSendFunctions } from '@sol
 import {
     getCreateAssociatedTokenIdempotentInstructionAsync,
     getCreateAssociatedTokenInstructionAsync,
+    getCreateAssociatedTokenWithArgsInstructionAsync,
     getRecoverNestedAssociatedTokenInstructionAsync,
     parseCreateAssociatedTokenIdempotentInstruction,
     parseCreateAssociatedTokenInstruction,
+    parseCreateAssociatedTokenWithArgsInstruction,
     parseRecoverNestedAssociatedTokenInstruction,
     type CreateAssociatedTokenAsyncInput,
     type CreateAssociatedTokenIdempotentAsyncInput,
+    type CreateAssociatedTokenWithArgsAsyncInput,
     type ParsedCreateAssociatedTokenIdempotentInstruction,
     type ParsedCreateAssociatedTokenInstruction,
+    type ParsedCreateAssociatedTokenWithArgsInstruction,
     type ParsedRecoverNestedAssociatedTokenInstruction,
     type RecoverNestedAssociatedTokenAsyncInput,
 } from '../instructions';
@@ -48,6 +52,7 @@ export enum AssociatedTokenInstruction {
     CreateAssociatedToken,
     CreateAssociatedTokenIdempotent,
     RecoverNestedAssociatedToken,
+    CreateAssociatedTokenWithArgs,
 }
 
 export function identifyAssociatedTokenInstruction(
@@ -62,6 +67,9 @@ export function identifyAssociatedTokenInstruction(
     }
     if (containsBytes(data, getU8Encoder().encode(2), 0)) {
         return AssociatedTokenInstruction.RecoverNestedAssociatedToken;
+    }
+    if (containsBytes(data, getU8Encoder().encode(3), 0)) {
+        return AssociatedTokenInstruction.CreateAssociatedTokenWithArgs;
     }
     throw new SolanaError(SOLANA_ERROR__PROGRAM_CLIENTS__FAILED_TO_IDENTIFY_INSTRUCTION, {
         instructionData: data,
@@ -78,7 +86,10 @@ export type ParsedAssociatedTokenInstruction<TProgram extends string = 'ATokenGP
       } & ParsedCreateAssociatedTokenIdempotentInstruction<TProgram>)
     | ({
           instructionType: AssociatedTokenInstruction.RecoverNestedAssociatedToken;
-      } & ParsedRecoverNestedAssociatedTokenInstruction<TProgram>);
+      } & ParsedRecoverNestedAssociatedTokenInstruction<TProgram>)
+    | ({
+          instructionType: AssociatedTokenInstruction.CreateAssociatedTokenWithArgs;
+      } & ParsedCreateAssociatedTokenWithArgsInstruction<TProgram>);
 
 export function parseAssociatedTokenInstruction<TProgram extends string>(
     instruction: Instruction<TProgram> & InstructionWithData<ReadonlyUint8Array>,
@@ -104,6 +115,13 @@ export function parseAssociatedTokenInstruction<TProgram extends string>(
             return {
                 instructionType: AssociatedTokenInstruction.RecoverNestedAssociatedToken,
                 ...parseRecoverNestedAssociatedTokenInstruction(instruction),
+            };
+        }
+        case AssociatedTokenInstruction.CreateAssociatedTokenWithArgs: {
+            assertIsInstructionWithAccounts(instruction);
+            return {
+                instructionType: AssociatedTokenInstruction.CreateAssociatedTokenWithArgs,
+                ...parseCreateAssociatedTokenWithArgsInstruction(instruction),
             };
         }
         default:
@@ -134,6 +152,10 @@ export type AssociatedTokenPluginInstructions = {
         input: RecoverNestedAssociatedTokenAsyncInput,
         config?: { programAddress?: Address | HasAddress },
     ) => ReturnType<typeof getRecoverNestedAssociatedTokenInstructionAsync> & SelfPlanAndSendFunctions;
+    createAssociatedTokenWithArgs: (
+        input: MakeOptional<CreateAssociatedTokenWithArgsAsyncInput, 'payer'>,
+        config?: { programAddress?: Address | HasAddress },
+    ) => ReturnType<typeof getCreateAssociatedTokenWithArgsInstructionAsync> & SelfPlanAndSendFunctions;
 };
 
 export type AssociatedTokenPluginPdas = { associatedToken: typeof findAssociatedTokenPda };
@@ -171,6 +193,14 @@ export function associatedTokenProgram(config: { programAddress?: Address | HasA
                             getRecoverNestedAssociatedTokenInstructionAsync(input, {
                                 programAddress: instructionConfig?.programAddress ?? config.programAddress,
                             }),
+                        ),
+                    createAssociatedTokenWithArgs: (input, instructionConfig) =>
+                        addSelfPlanAndSendFunctions(
+                            client,
+                            getCreateAssociatedTokenWithArgsInstructionAsync(
+                                { ...input, payer: input.payer ?? client.payer },
+                                { programAddress: instructionConfig?.programAddress ?? config.programAddress },
+                            ),
                         ),
                 },
                 pdas: {

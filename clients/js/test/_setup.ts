@@ -3,6 +3,7 @@ import path from 'node:path';
 import { getCreateAccountInstruction, systemProgram } from '@solana-program/system';
 import {
     Address,
+    SolanaErrorCode,
     Transaction,
     TransactionPlanResult,
     TransactionSigner,
@@ -20,8 +21,10 @@ import { TransactionMetadata, litesvm } from '@solana/kit-plugin-litesvm';
 import { solanaLocalRpc } from '@solana/kit-plugin-rpc';
 import { airdropSigner, generatedSigner } from '@solana/kit-plugin-signer';
 import { AeCiphertext, AeKey, ElGamalKeypair } from '@solana/zk-sdk/bundler';
+import { expect } from 'vitest';
 
 import {
+    ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
     Extension,
     ExtensionArgs,
     Mint,
@@ -46,9 +49,19 @@ import {
 
 const TOKEN_2022_BINARY_PATH = path.resolve(__dirname, '..', '..', '..', 'target', 'deploy', 'spl_token_2022.so');
 
+// Built from `solana-program/associated-token-account` @ 078749f8b93e via
+// `make build-sbf-pinocchio-program` (`cargo-build-sbf 4.6.0`, `platform-tools v1.58`).
+// TODO: Drop this fixture and use LiteSVM's builtin once p-ATA ships in LiteSVM.
+const ASSOCIATED_TOKEN_BINARY_PATH = path.resolve(
+    __dirname,
+    'fixtures',
+    'pinocchio_associated_token_account_program.so',
+);
+
 // The default test client runs against an in-process LiteSVM instance. The
-// Token-2022 program is loaded from its compiled `.so`; the System, Associated
-// Token and ZK ElGamal Proof program accounts are LiteSVM builtins.
+// Token-2022 and Associated Token programs are loaded from their compiled `.so`
+// files; the System, legacy Token, and ZK ElGamal Proof program accounts are
+// LiteSVM builtins.
 export const createTestClient = () => {
     return createClient()
         .use(generatedSigner())
@@ -57,6 +70,7 @@ export const createTestClient = () => {
         .use(client => {
             // Must run after the `litesvm()` plugin so `client.svm` is available.
             client.svm.addProgramFromFile(TOKEN_2022_PROGRAM_ADDRESS, TOKEN_2022_BINARY_PATH);
+            client.svm.addProgramFromFile(ASSOCIATED_TOKEN_PROGRAM_ADDRESS, ASSOCIATED_TOKEN_BINARY_PATH);
             return client;
         })
         .use(systemProgram())
@@ -445,4 +459,12 @@ export const createConfidentialTokenAccountWithBalance = async (input: {
     ]);
 
     return account;
+};
+
+export const expectInstructionError = async (promise: Promise<unknown>, code: SolanaErrorCode, customCode?: number) => {
+    await expect(promise).rejects.toMatchObject({
+        cause: {
+            context: customCode === undefined ? { __code: code } : { __code: code, code: customCode },
+        },
+    });
 };
