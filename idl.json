@@ -14438,37 +14438,77 @@
                                 "Nested associated token account, must be owned by `ownerAssociatedAccountAddress`."
                             ],
                             "defaultValue": {
-                                "kind": "pdaValueNode",
-                                "pda": {
-                                    "kind": "pdaLinkNode",
-                                    "name": "associatedToken"
+                                "kind": "conditionalValueNode",
+                                "condition": {
+                                    "kind": "accountValueNode",
+                                    "name": "nestedTokenProgram"
                                 },
-                                "seeds": [
-                                    {
-                                        "kind": "pdaSeedValueNode",
-                                        "name": "owner",
-                                        "value": {
-                                            "kind": "accountValueNode",
-                                            "name": "ownerAssociatedAccountAddress"
-                                        }
+                                "ifTrue": {
+                                    "kind": "pdaValueNode",
+                                    "pda": {
+                                        "kind": "pdaLinkNode",
+                                        "name": "associatedToken"
                                     },
-                                    {
-                                        "kind": "pdaSeedValueNode",
-                                        "name": "tokenProgram",
-                                        "value": {
-                                            "kind": "accountValueNode",
-                                            "name": "tokenProgram"
+                                    "seeds": [
+                                        {
+                                            "kind": "pdaSeedValueNode",
+                                            "name": "owner",
+                                            "value": {
+                                                "kind": "accountValueNode",
+                                                "name": "ownerAssociatedAccountAddress"
+                                            }
+                                        },
+                                        {
+                                            "kind": "pdaSeedValueNode",
+                                            "name": "tokenProgram",
+                                            "value": {
+                                                "kind": "accountValueNode",
+                                                "name": "nestedTokenProgram"
+                                            }
+                                        },
+                                        {
+                                            "kind": "pdaSeedValueNode",
+                                            "name": "mint",
+                                            "value": {
+                                                "kind": "accountValueNode",
+                                                "name": "nestedTokenMintAddress"
+                                            }
                                         }
+                                    ]
+                                },
+                                "ifFalse": {
+                                    "kind": "pdaValueNode",
+                                    "pda": {
+                                        "kind": "pdaLinkNode",
+                                        "name": "associatedToken"
                                     },
-                                    {
-                                        "kind": "pdaSeedValueNode",
-                                        "name": "mint",
-                                        "value": {
-                                            "kind": "accountValueNode",
-                                            "name": "nestedTokenMintAddress"
+                                    "seeds": [
+                                        {
+                                            "kind": "pdaSeedValueNode",
+                                            "name": "owner",
+                                            "value": {
+                                                "kind": "accountValueNode",
+                                                "name": "ownerAssociatedAccountAddress"
+                                            }
+                                        },
+                                        {
+                                            "kind": "pdaSeedValueNode",
+                                            "name": "tokenProgram",
+                                            "value": {
+                                                "kind": "accountValueNode",
+                                                "name": "tokenProgram"
+                                            }
+                                        },
+                                        {
+                                            "kind": "pdaSeedValueNode",
+                                            "name": "mint",
+                                            "value": {
+                                                "kind": "accountValueNode",
+                                                "name": "nestedTokenMintAddress"
+                                            }
                                         }
-                                    }
-                                ]
+                                    ]
+                                }
                             }
                         },
                         {
@@ -14495,37 +14535,77 @@
                             "isOptional": false,
                             "docs": ["Wallet's associated token account."],
                             "defaultValue": {
-                                "kind": "pdaValueNode",
-                                "pda": {
-                                    "kind": "pdaLinkNode",
-                                    "name": "associatedToken"
+                                "kind": "conditionalValueNode",
+                                "condition": {
+                                    "kind": "accountValueNode",
+                                    "name": "nestedTokenProgram"
                                 },
-                                "seeds": [
-                                    {
-                                        "kind": "pdaSeedValueNode",
-                                        "name": "owner",
-                                        "value": {
-                                            "kind": "accountValueNode",
-                                            "name": "walletAddress"
-                                        }
+                                "ifTrue": {
+                                    "kind": "pdaValueNode",
+                                    "pda": {
+                                        "kind": "pdaLinkNode",
+                                        "name": "associatedToken"
                                     },
-                                    {
-                                        "kind": "pdaSeedValueNode",
-                                        "name": "tokenProgram",
-                                        "value": {
-                                            "kind": "accountValueNode",
-                                            "name": "tokenProgram"
+                                    "seeds": [
+                                        {
+                                            "kind": "pdaSeedValueNode",
+                                            "name": "owner",
+                                            "value": {
+                                                "kind": "accountValueNode",
+                                                "name": "walletAddress"
+                                            }
+                                        },
+                                        {
+                                            "kind": "pdaSeedValueNode",
+                                            "name": "tokenProgram",
+                                            "value": {
+                                                "kind": "accountValueNode",
+                                                "name": "nestedTokenProgram"
+                                            }
+                                        },
+                                        {
+                                            "kind": "pdaSeedValueNode",
+                                            "name": "mint",
+                                            "value": {
+                                                "kind": "accountValueNode",
+                                                "name": "nestedTokenMintAddress"
+                                            }
                                         }
+                                    ]
+                                },
+                                "ifFalse": {
+                                    "kind": "pdaValueNode",
+                                    "pda": {
+                                        "kind": "pdaLinkNode",
+                                        "name": "associatedToken"
                                     },
-                                    {
-                                        "kind": "pdaSeedValueNode",
-                                        "name": "mint",
-                                        "value": {
-                                            "kind": "accountValueNode",
-                                            "name": "nestedTokenMintAddress"
+                                    "seeds": [
+                                        {
+                                            "kind": "pdaSeedValueNode",
+                                            "name": "owner",
+                                            "value": {
+                                                "kind": "accountValueNode",
+                                                "name": "walletAddress"
+                                            }
+                                        },
+                                        {
+                                            "kind": "pdaSeedValueNode",
+                                            "name": "tokenProgram",
+                                            "value": {
+                                                "kind": "accountValueNode",
+                                                "name": "tokenProgram"
+                                            }
+                                        },
+                                        {
+                                            "kind": "pdaSeedValueNode",
+                                            "name": "mint",
+                                            "value": {
+                                                "kind": "accountValueNode",
+                                                "name": "nestedTokenMintAddress"
+                                            }
                                         }
-                                    }
-                                ]
+                                    ]
+                                }
                             }
                         },
                         {
@@ -14593,9 +14673,11 @@
                             },
                             "name": "walletAddress",
                             "isWritable": true,
-                            "isSigner": true,
+                            "isSigner": "either",
                             "isOptional": false,
-                            "docs": ["Wallet address for the owner associated token account."]
+                            "docs": [
+                                "Wallet address for the owner associated token account, or its multisignature account."
+                            ]
                         },
                         {
                             "kind": "instructionAccountNode",
@@ -14603,10 +14685,31 @@
                             "isWritable": false,
                             "isSigner": false,
                             "isOptional": false,
-                            "docs": ["SPL Token program."],
+                            "docs": ["Token program for the owner mint."],
                             "defaultValue": {
                                 "kind": "publicKeyValueNode",
                                 "publicKey": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+                            }
+                        },
+                        {
+                            "kind": "instructionAccountNode",
+                            "name": "nestedTokenProgram",
+                            "isWritable": false,
+                            "isSigner": false,
+                            "isOptional": true,
+                            "docs": [
+                                "Optional token program for the nested mint, if different from the owner mint's token program. Required when the wallet is a multisig."
+                            ],
+                            "defaultValue": {
+                                "kind": "conditionalValueNode",
+                                "condition": {
+                                    "kind": "resolverValueNode",
+                                    "name": "hasRecoverNestedMultiSigners"
+                                },
+                                "ifTrue": {
+                                    "kind": "accountValueNode",
+                                    "name": "tokenProgram"
+                                }
                             }
                         }
                     ],
@@ -14626,6 +14729,17 @@
                             "docs": [],
                             "defaultValue": { "kind": "numberValueNode", "number": 2 },
                             "defaultValueStrategy": "omitted"
+                        }
+                    ],
+                    "remainingAccounts": [
+                        {
+                            "kind": "instructionRemainingAccountsNode",
+                            "value": {
+                                "kind": "argumentValueNode",
+                                "name": "multiSigners"
+                            },
+                            "isOptional": true,
+                            "isSigner": true
                         }
                     ],
                     "discriminators": [
@@ -14648,10 +14762,269 @@
                         "created unintentionally, so this instruction should only be used to",
                         "recover from errors."
                     ],
-                    "optionalAccountStrategy": "programId"
+                    "optionalAccountStrategy": "omitted"
+                },
+                {
+                    "kind": "instructionNode",
+                    "display": {
+                        "kind": "instructionDisplayNode",
+                        "intent": "Create associated token account",
+                        "interpolatedIntent": "Create the associated token account of ${accounts.owner} for mint ${accounts.mint}"
+                    },
+                    "accounts": [
+                        {
+                            "kind": "instructionAccountNode",
+                            "name": "payer",
+                            "isWritable": true,
+                            "isSigner": true,
+                            "isOptional": false,
+                            "docs": ["Funding account (must be a system account)."],
+                            "defaultValue": {
+                                "kind": "payerValueNode"
+                            }
+                        },
+                        {
+                            "kind": "instructionAccountNode",
+                            "display": {
+                                "kind": "instructionAccountDisplayNode",
+                                "label": "Token Account"
+                            },
+                            "name": "ata",
+                            "isWritable": true,
+                            "isSigner": false,
+                            "isOptional": false,
+                            "docs": ["Associated token account address to be created."],
+                            "defaultValue": {
+                                "kind": "pdaValueNode",
+                                "pda": {
+                                    "kind": "pdaLinkNode",
+                                    "name": "associatedToken"
+                                },
+                                "seeds": [
+                                    {
+                                        "kind": "pdaSeedValueNode",
+                                        "name": "owner",
+                                        "value": {
+                                            "kind": "accountValueNode",
+                                            "name": "owner"
+                                        }
+                                    },
+                                    {
+                                        "kind": "pdaSeedValueNode",
+                                        "name": "tokenProgram",
+                                        "value": {
+                                            "kind": "accountValueNode",
+                                            "name": "tokenProgram"
+                                        }
+                                    },
+                                    {
+                                        "kind": "pdaSeedValueNode",
+                                        "name": "mint",
+                                        "value": {
+                                            "kind": "accountValueNode",
+                                            "name": "mint"
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "kind": "instructionAccountNode",
+                            "name": "owner",
+                            "isWritable": false,
+                            "isSigner": false,
+                            "isOptional": false,
+                            "docs": ["Wallet address for the new associated token account."]
+                        },
+                        {
+                            "kind": "instructionAccountNode",
+                            "name": "mint",
+                            "isWritable": false,
+                            "isSigner": false,
+                            "isOptional": false,
+                            "docs": ["The token mint for the new associated token account."]
+                        },
+                        {
+                            "kind": "instructionAccountNode",
+                            "display": {
+                                "kind": "instructionAccountDisplayNode",
+                                "skip": "always"
+                            },
+                            "name": "systemProgram",
+                            "isWritable": false,
+                            "isSigner": false,
+                            "isOptional": false,
+                            "docs": ["System program."],
+                            "defaultValue": {
+                                "kind": "publicKeyValueNode",
+                                "publicKey": "11111111111111111111111111111111"
+                            }
+                        },
+                        {
+                            "kind": "instructionAccountNode",
+                            "name": "tokenProgram",
+                            "isWritable": false,
+                            "isSigner": false,
+                            "isOptional": false,
+                            "docs": ["Token program."],
+                            "defaultValue": {
+                                "kind": "publicKeyValueNode",
+                                "publicKey": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+                            }
+                        },
+                        {
+                            "kind": "instructionAccountNode",
+                            "display": {
+                                "kind": "instructionAccountDisplayNode",
+                                "skip": "always"
+                            },
+                            "name": "rentSysvar",
+                            "isWritable": false,
+                            "isSigner": false,
+                            "isOptional": true,
+                            "docs": ["Optional rent sysvar."],
+                            "defaultValue": {
+                                "kind": "conditionalValueNode",
+                                "condition": {
+                                    "kind": "argumentValueNode",
+                                    "name": "omitRentSysvar"
+                                },
+                                "ifFalse": {
+                                    "kind": "publicKeyValueNode",
+                                    "publicKey": "SysvarRent111111111111111111111111111111111"
+                                }
+                            }
+                        }
+                    ],
+                    "arguments": [
+                        {
+                            "kind": "instructionArgumentNode",
+                            "display": {
+                                "kind": "structFieldDisplayNode",
+                                "skip": "always"
+                            },
+                            "name": "discriminator",
+                            "type": {
+                                "kind": "numberTypeNode",
+                                "format": "u8",
+                                "endian": "le"
+                            },
+                            "docs": [],
+                            "defaultValue": { "kind": "numberValueNode", "number": 3 },
+                            "defaultValueStrategy": "omitted"
+                        },
+                        {
+                            "kind": "instructionArgumentNode",
+                            "name": "mode",
+                            "type": {
+                                "kind": "definedTypeLinkNode",
+                                "name": "createMode"
+                            },
+                            "docs": ["Selects whether to behave like `Create` or `CreateIdempotent`."]
+                        },
+                        {
+                            "kind": "instructionArgumentNode",
+                            "display": {
+                                "kind": "structFieldDisplayNode",
+                                "skip": "always"
+                            },
+                            "name": "bump",
+                            "type": {
+                                "kind": "numberTypeNode",
+                                "format": "u8",
+                                "endian": "le"
+                            },
+                            "docs": ["Optional ATA PDA bump seed hint (`0` for no hint)."],
+                            "defaultValue": {
+                                "kind": "resolverValueNode",
+                                "name": "resolveAssociatedTokenBump",
+                                "dependsOn": [
+                                    {
+                                        "kind": "accountValueNode",
+                                        "name": "ata"
+                                    }
+                                ]
+                            },
+                            "defaultValueStrategy": "optional"
+                        },
+                        {
+                            "kind": "instructionArgumentNode",
+                            "display": {
+                                "kind": "structFieldDisplayNode",
+                                "skip": "always"
+                            },
+                            "name": "accountLen",
+                            "type": {
+                                "kind": "numberTypeNode",
+                                "format": "u32",
+                                "endian": "le"
+                            },
+                            "docs": ["Optional Token-2022 account data length hint (`0` for no hint)."],
+                            "defaultValue": { "kind": "numberValueNode", "number": 0 },
+                            "defaultValueStrategy": "optional"
+                        }
+                    ],
+                    "extraArguments": [
+                        {
+                            "kind": "instructionArgumentNode",
+                            "name": "omitRentSysvar",
+                            "type": {
+                                "kind": "booleanTypeNode",
+                                "size": {
+                                    "kind": "numberTypeNode",
+                                    "format": "u8",
+                                    "endian": "le"
+                                }
+                            },
+                            "docs": [
+                                "Omits the optional rent sysvar account so the program uses the `Rent::get()` syscall instead (saves one account key in the transaction at a small compute cost). Ignored if `rentSysvar` is provided explicitly."
+                            ],
+                            "defaultValue": { "kind": "booleanValueNode", "boolean": false },
+                            "defaultValueStrategy": "optional"
+                        }
+                    ],
+                    "discriminators": [
+                        {
+                            "kind": "fieldDiscriminatorNode",
+                            "name": "discriminator",
+                            "offset": 0
+                        }
+                    ],
+                    "name": "createAssociatedTokenWithArgs",
+                    "docs": [
+                        "Creates an associated token account for the given wallet address and",
+                        "token mint, with configurable creation mode and optional compute-saving hints."
+                    ],
+                    "optionalAccountStrategy": "omitted"
                 }
             ],
-            "definedTypes": [],
+            "definedTypes": [
+                {
+                    "kind": "definedTypeNode",
+                    "name": "createMode",
+                    "docs": ["Specifies how `CreateWithArgs` treats an existing associated token account."],
+                    "type": {
+                        "kind": "enumTypeNode",
+                        "variants": [
+                            {
+                                "kind": "enumEmptyVariantTypeNode",
+                                "name": "always",
+                                "discriminator": 0
+                            },
+                            {
+                                "kind": "enumEmptyVariantTypeNode",
+                                "name": "idempotent",
+                                "discriminator": 1
+                            }
+                        ],
+                        "size": {
+                            "kind": "numberTypeNode",
+                            "format": "u8",
+                            "endian": "le"
+                        }
+                    }
+                }
+            ],
             "pdas": [
                 {
                     "kind": "pdaNode",
