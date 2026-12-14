@@ -32,12 +32,14 @@ import {
 import {
     getAccountMetaFactory,
     getAddressFromResolvedInstructionAccount,
+    getNonNullResolvedInstructionInput,
     type InstructionAccountInput,
     type InstructionAccountInputAddress,
     type InstructionSignerInput,
     type ResolvedInstructionAccount,
     type ResolvedInstructionAccountMeta,
 } from '@solana/kit/program-client-core';
+import { hasRecoverNestedMultiSigners } from '../../hooked';
 import { findAssociatedTokenPda } from '../pdas';
 import { ASSOCIATED_TOKEN_PROGRAM_ADDRESS } from '../programs';
 
@@ -56,6 +58,7 @@ export type RecoverNestedAssociatedTokenInstruction<
     TAccountOwnerTokenMintAddress extends string | AccountMeta<string> = string,
     TAccountWalletAddress extends string | AccountMeta<string> = string,
     TAccountTokenProgram extends string | AccountMeta<string> = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+    TAccountNestedTokenProgram extends string | AccountMeta<string> | undefined = undefined,
     TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
     InstructionWithData<ReadonlyUint8Array> &
@@ -76,10 +79,15 @@ export type RecoverNestedAssociatedTokenInstruction<
             TAccountOwnerTokenMintAddress extends string
                 ? ReadonlyAccount<TAccountOwnerTokenMintAddress>
                 : TAccountOwnerTokenMintAddress,
-            TAccountWalletAddress extends string
-                ? WritableSignerAccount<TAccountWalletAddress> & AccountSignerMeta<TAccountWalletAddress>
-                : TAccountWalletAddress,
+            TAccountWalletAddress extends string ? WritableAccount<TAccountWalletAddress> : TAccountWalletAddress,
             TAccountTokenProgram extends string ? ReadonlyAccount<TAccountTokenProgram> : TAccountTokenProgram,
+            ...(TAccountNestedTokenProgram extends undefined
+                ? []
+                : [
+                      TAccountNestedTokenProgram extends string
+                          ? ReadonlyAccount<TAccountNestedTokenProgram>
+                          : TAccountNestedTokenProgram,
+                  ]),
             ...TRemainingAccounts,
         ]
     >;
@@ -115,8 +123,10 @@ export type RecoverNestedAssociatedTokenAsyncInput<
     TAccountDestinationAssociatedAccountAddress extends InstructionAccountInput = InstructionAccountInput,
     TAccountOwnerAssociatedAccountAddress extends InstructionAccountInput = InstructionAccountInput,
     TAccountOwnerTokenMintAddress extends InstructionAccountInput = InstructionAccountInput,
-    TAccountWalletAddress extends InstructionSignerInput = InstructionSignerInput,
+    TAccountWalletAddress extends InstructionAccountInput | InstructionSignerInput =
+        InstructionAccountInput | InstructionSignerInput,
     TAccountTokenProgram extends InstructionAccountInput = InstructionAccountInput,
+    TAccountNestedTokenProgram extends InstructionAccountInput = InstructionAccountInput,
 > = {
     /** Nested associated token account, must be owned by `ownerAssociatedAccountAddress`. */
     nestedAssociatedAccountAddress?: TAccountNestedAssociatedAccountAddress;
@@ -128,10 +138,13 @@ export type RecoverNestedAssociatedTokenAsyncInput<
     ownerAssociatedAccountAddress?: TAccountOwnerAssociatedAccountAddress;
     /** Token mint for the owner associated token account. */
     ownerTokenMintAddress: TAccountOwnerTokenMintAddress;
-    /** Wallet address for the owner associated token account. */
+    /** Wallet address for the owner associated token account, or its multisignature account. */
     walletAddress: TAccountWalletAddress;
-    /** SPL Token program. */
+    /** Token program for the owner mint. */
     tokenProgram?: TAccountTokenProgram;
+    /** Optional token program for the nested mint, if different from the owner mint's token program. Required when the wallet is a multisig. */
+    nestedTokenProgram?: TAccountNestedTokenProgram;
+    multiSigners?: Array<InstructionSignerInput>;
 };
 
 export async function getRecoverNestedAssociatedTokenInstructionAsync<
@@ -140,8 +153,9 @@ export async function getRecoverNestedAssociatedTokenInstructionAsync<
     TAccountDestinationAssociatedAccountAddress extends InstructionAccountInput,
     TAccountOwnerAssociatedAccountAddress extends InstructionAccountInput,
     TAccountOwnerTokenMintAddress extends InstructionAccountInput,
-    TAccountWalletAddress extends InstructionSignerInput,
+    TAccountWalletAddress extends InstructionAccountInput | InstructionSignerInput,
     TAccountTokenProgram extends InstructionAccountInput,
+    TAccountNestedTokenProgram extends InstructionAccountInput,
     TProgramAddress extends Address = typeof ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
 >(
     input: RecoverNestedAssociatedTokenAsyncInput<
@@ -151,7 +165,8 @@ export async function getRecoverNestedAssociatedTokenInstructionAsync<
         TAccountOwnerAssociatedAccountAddress,
         TAccountOwnerTokenMintAddress,
         TAccountWalletAddress,
-        TAccountTokenProgram
+        TAccountTokenProgram,
+        TAccountNestedTokenProgram
     >,
     config?: { programAddress?: TProgramAddress | { readonly address: TProgramAddress } },
 ): Promise<
@@ -177,8 +192,17 @@ export async function getRecoverNestedAssociatedTokenInstructionAsync<
             TAccountOwnerTokenMintAddress,
             InstructionAccountInputAddress<TAccountOwnerTokenMintAddress>
         >,
-        ResolvedInstructionAccountMeta<TAccountWalletAddress, InstructionAccountInputAddress<TAccountWalletAddress>>,
-        ResolvedInstructionAccountMeta<TAccountTokenProgram, InstructionAccountInputAddress<TAccountTokenProgram>>
+        ResolvedInstructionAccountMeta<
+            TAccountWalletAddress,
+            InstructionAccountInputAddress<TAccountWalletAddress>,
+            WritableSignerAccount<InstructionAccountInputAddress<TAccountWalletAddress>> &
+                AccountSignerMeta<InstructionAccountInputAddress<TAccountWalletAddress>>
+        >,
+        ResolvedInstructionAccountMeta<TAccountTokenProgram, InstructionAccountInputAddress<TAccountTokenProgram>>,
+        ResolvedInstructionAccountMeta<
+            TAccountNestedTokenProgram,
+            InstructionAccountInputAddress<TAccountNestedTokenProgram>
+        >
     >
 > {
     // Program address.
@@ -186,7 +210,7 @@ export async function getRecoverNestedAssociatedTokenInstructionAsync<
     const programAddress = typeof programAddressInput === 'string' ? programAddressInput : programAddressInput.address;
 
     // Account meta helper.
-    const getAccountMeta = getAccountMetaFactory(programAddress, 'programId');
+    const getAccountMeta = getAccountMetaFactory(programAddress, 'omitted');
 
     // Original accounts.
     const originalAccounts = {
@@ -207,15 +231,30 @@ export async function getRecoverNestedAssociatedTokenInstructionAsync<
             isWritable: false,
         },
         ownerTokenMintAddress: { value: input.ownerTokenMintAddress ?? null, isSigner: false, isWritable: false },
-        walletAddress: { value: input.walletAddress ?? null, isSigner: true, isWritable: true },
+        walletAddress: { value: input.walletAddress ?? null, isSigner: 'either', isWritable: true },
         tokenProgram: { value: input.tokenProgram ?? null, isSigner: false, isWritable: false },
+        nestedTokenProgram: { value: input.nestedTokenProgram ?? null, isSigner: false, isWritable: false },
     };
     const accounts = originalAccounts as Record<keyof typeof originalAccounts, ResolvedInstructionAccount>;
+
+    // Original args.
+    const args = { ...input };
+
+    // Resolver scope.
+    const resolverScope = { programAddress, accounts, args };
 
     // Resolve default values.
     if (!accounts.tokenProgram.value) {
         accounts.tokenProgram.value =
             'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb' as Address<'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'>;
+    }
+    if (!accounts.nestedTokenProgram.value) {
+        if (hasRecoverNestedMultiSigners(resolverScope)) {
+            accounts.nestedTokenProgram.value = getNonNullResolvedInstructionInput(
+                'tokenProgram',
+                accounts.tokenProgram.value,
+            );
+        }
     }
     if (!accounts.ownerAssociatedAccountAddress.value) {
         accounts.ownerAssociatedAccountAddress.value = await findAssociatedTokenPda(
@@ -231,34 +270,79 @@ export async function getRecoverNestedAssociatedTokenInstructionAsync<
         );
     }
     if (!accounts.nestedAssociatedAccountAddress.value) {
-        accounts.nestedAssociatedAccountAddress.value = await findAssociatedTokenPda(
-            {
-                owner: getAddressFromResolvedInstructionAccount(
-                    'ownerAssociatedAccountAddress',
-                    accounts.ownerAssociatedAccountAddress.value,
-                ),
-                tokenProgram: getAddressFromResolvedInstructionAccount('tokenProgram', accounts.tokenProgram.value),
-                mint: getAddressFromResolvedInstructionAccount(
-                    'nestedTokenMintAddress',
-                    accounts.nestedTokenMintAddress.value,
-                ),
-            },
-            { programAddress },
-        );
+        if (accounts.nestedTokenProgram.value) {
+            accounts.nestedAssociatedAccountAddress.value = await findAssociatedTokenPda(
+                {
+                    owner: getAddressFromResolvedInstructionAccount(
+                        'ownerAssociatedAccountAddress',
+                        accounts.ownerAssociatedAccountAddress.value,
+                    ),
+                    tokenProgram: getAddressFromResolvedInstructionAccount(
+                        'nestedTokenProgram',
+                        accounts.nestedTokenProgram.value,
+                    ),
+                    mint: getAddressFromResolvedInstructionAccount(
+                        'nestedTokenMintAddress',
+                        accounts.nestedTokenMintAddress.value,
+                    ),
+                },
+                { programAddress },
+            );
+        } else {
+            accounts.nestedAssociatedAccountAddress.value = await findAssociatedTokenPda(
+                {
+                    owner: getAddressFromResolvedInstructionAccount(
+                        'ownerAssociatedAccountAddress',
+                        accounts.ownerAssociatedAccountAddress.value,
+                    ),
+                    tokenProgram: getAddressFromResolvedInstructionAccount('tokenProgram', accounts.tokenProgram.value),
+                    mint: getAddressFromResolvedInstructionAccount(
+                        'nestedTokenMintAddress',
+                        accounts.nestedTokenMintAddress.value,
+                    ),
+                },
+                { programAddress },
+            );
+        }
     }
     if (!accounts.destinationAssociatedAccountAddress.value) {
-        accounts.destinationAssociatedAccountAddress.value = await findAssociatedTokenPda(
-            {
-                owner: getAddressFromResolvedInstructionAccount('walletAddress', accounts.walletAddress.value),
-                tokenProgram: getAddressFromResolvedInstructionAccount('tokenProgram', accounts.tokenProgram.value),
-                mint: getAddressFromResolvedInstructionAccount(
-                    'nestedTokenMintAddress',
-                    accounts.nestedTokenMintAddress.value,
-                ),
-            },
-            { programAddress },
-        );
+        if (accounts.nestedTokenProgram.value) {
+            accounts.destinationAssociatedAccountAddress.value = await findAssociatedTokenPda(
+                {
+                    owner: getAddressFromResolvedInstructionAccount('walletAddress', accounts.walletAddress.value),
+                    tokenProgram: getAddressFromResolvedInstructionAccount(
+                        'nestedTokenProgram',
+                        accounts.nestedTokenProgram.value,
+                    ),
+                    mint: getAddressFromResolvedInstructionAccount(
+                        'nestedTokenMintAddress',
+                        accounts.nestedTokenMintAddress.value,
+                    ),
+                },
+                { programAddress },
+            );
+        } else {
+            accounts.destinationAssociatedAccountAddress.value = await findAssociatedTokenPda(
+                {
+                    owner: getAddressFromResolvedInstructionAccount('walletAddress', accounts.walletAddress.value),
+                    tokenProgram: getAddressFromResolvedInstructionAccount('tokenProgram', accounts.tokenProgram.value),
+                    mint: getAddressFromResolvedInstructionAccount(
+                        'nestedTokenMintAddress',
+                        accounts.nestedTokenMintAddress.value,
+                    ),
+                },
+                { programAddress },
+            );
+        }
     }
+
+    // Remaining accounts.
+    const remainingAccounts: AccountMeta[] = (args.multiSigners ?? []).map(value =>
+        getNonNullResolvedInstructionInput(
+            'multiSigners',
+            getAccountMeta('multiSigners', { value, isSigner: true, isWritable: false }),
+        ),
+    );
 
     return Object.freeze({
         accounts: [
@@ -269,7 +353,9 @@ export async function getRecoverNestedAssociatedTokenInstructionAsync<
             getAccountMeta('ownerTokenMintAddress', accounts.ownerTokenMintAddress),
             getAccountMeta('walletAddress', accounts.walletAddress),
             getAccountMeta('tokenProgram', accounts.tokenProgram),
-        ],
+            getAccountMeta('nestedTokenProgram', accounts.nestedTokenProgram),
+            ...remainingAccounts,
+        ].filter(<T>(x: T | undefined): x is T => x !== undefined),
         data: getRecoverNestedAssociatedTokenInstructionDataEncoder().encode({}),
         programAddress,
     } as RecoverNestedAssociatedTokenInstruction<
@@ -294,8 +380,17 @@ export async function getRecoverNestedAssociatedTokenInstructionAsync<
             TAccountOwnerTokenMintAddress,
             InstructionAccountInputAddress<TAccountOwnerTokenMintAddress>
         >,
-        ResolvedInstructionAccountMeta<TAccountWalletAddress, InstructionAccountInputAddress<TAccountWalletAddress>>,
-        ResolvedInstructionAccountMeta<TAccountTokenProgram, InstructionAccountInputAddress<TAccountTokenProgram>>
+        ResolvedInstructionAccountMeta<
+            TAccountWalletAddress,
+            InstructionAccountInputAddress<TAccountWalletAddress>,
+            WritableSignerAccount<InstructionAccountInputAddress<TAccountWalletAddress>> &
+                AccountSignerMeta<InstructionAccountInputAddress<TAccountWalletAddress>>
+        >,
+        ResolvedInstructionAccountMeta<TAccountTokenProgram, InstructionAccountInputAddress<TAccountTokenProgram>>,
+        ResolvedInstructionAccountMeta<
+            TAccountNestedTokenProgram,
+            InstructionAccountInputAddress<TAccountNestedTokenProgram>
+        >
     >);
 }
 
@@ -305,8 +400,10 @@ export type RecoverNestedAssociatedTokenInput<
     TAccountDestinationAssociatedAccountAddress extends InstructionAccountInput = InstructionAccountInput,
     TAccountOwnerAssociatedAccountAddress extends InstructionAccountInput = InstructionAccountInput,
     TAccountOwnerTokenMintAddress extends InstructionAccountInput = InstructionAccountInput,
-    TAccountWalletAddress extends InstructionSignerInput = InstructionSignerInput,
+    TAccountWalletAddress extends InstructionAccountInput | InstructionSignerInput =
+        InstructionAccountInput | InstructionSignerInput,
     TAccountTokenProgram extends InstructionAccountInput = InstructionAccountInput,
+    TAccountNestedTokenProgram extends InstructionAccountInput = InstructionAccountInput,
 > = {
     /** Nested associated token account, must be owned by `ownerAssociatedAccountAddress`. */
     nestedAssociatedAccountAddress: TAccountNestedAssociatedAccountAddress;
@@ -318,10 +415,13 @@ export type RecoverNestedAssociatedTokenInput<
     ownerAssociatedAccountAddress: TAccountOwnerAssociatedAccountAddress;
     /** Token mint for the owner associated token account. */
     ownerTokenMintAddress: TAccountOwnerTokenMintAddress;
-    /** Wallet address for the owner associated token account. */
+    /** Wallet address for the owner associated token account, or its multisignature account. */
     walletAddress: TAccountWalletAddress;
-    /** SPL Token program. */
+    /** Token program for the owner mint. */
     tokenProgram?: TAccountTokenProgram;
+    /** Optional token program for the nested mint, if different from the owner mint's token program. Required when the wallet is a multisig. */
+    nestedTokenProgram?: TAccountNestedTokenProgram;
+    multiSigners?: Array<InstructionSignerInput>;
 };
 
 export function getRecoverNestedAssociatedTokenInstruction<
@@ -330,8 +430,9 @@ export function getRecoverNestedAssociatedTokenInstruction<
     TAccountDestinationAssociatedAccountAddress extends InstructionAccountInput,
     TAccountOwnerAssociatedAccountAddress extends InstructionAccountInput,
     TAccountOwnerTokenMintAddress extends InstructionAccountInput,
-    TAccountWalletAddress extends InstructionSignerInput,
+    TAccountWalletAddress extends InstructionAccountInput | InstructionSignerInput,
     TAccountTokenProgram extends InstructionAccountInput,
+    TAccountNestedTokenProgram extends InstructionAccountInput,
     TProgramAddress extends Address = typeof ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
 >(
     input: RecoverNestedAssociatedTokenInput<
@@ -341,7 +442,8 @@ export function getRecoverNestedAssociatedTokenInstruction<
         TAccountOwnerAssociatedAccountAddress,
         TAccountOwnerTokenMintAddress,
         TAccountWalletAddress,
-        TAccountTokenProgram
+        TAccountTokenProgram,
+        TAccountNestedTokenProgram
     >,
     config?: { programAddress?: TProgramAddress | { readonly address: TProgramAddress } },
 ): RecoverNestedAssociatedTokenInstruction<
@@ -366,15 +468,24 @@ export function getRecoverNestedAssociatedTokenInstruction<
         TAccountOwnerTokenMintAddress,
         InstructionAccountInputAddress<TAccountOwnerTokenMintAddress>
     >,
-    ResolvedInstructionAccountMeta<TAccountWalletAddress, InstructionAccountInputAddress<TAccountWalletAddress>>,
-    ResolvedInstructionAccountMeta<TAccountTokenProgram, InstructionAccountInputAddress<TAccountTokenProgram>>
+    ResolvedInstructionAccountMeta<
+        TAccountWalletAddress,
+        InstructionAccountInputAddress<TAccountWalletAddress>,
+        WritableSignerAccount<InstructionAccountInputAddress<TAccountWalletAddress>> &
+            AccountSignerMeta<InstructionAccountInputAddress<TAccountWalletAddress>>
+    >,
+    ResolvedInstructionAccountMeta<TAccountTokenProgram, InstructionAccountInputAddress<TAccountTokenProgram>>,
+    ResolvedInstructionAccountMeta<
+        TAccountNestedTokenProgram,
+        InstructionAccountInputAddress<TAccountNestedTokenProgram>
+    >
 > {
     // Program address.
     const programAddressInput = config?.programAddress ?? ASSOCIATED_TOKEN_PROGRAM_ADDRESS;
     const programAddress = typeof programAddressInput === 'string' ? programAddressInput : programAddressInput.address;
 
     // Account meta helper.
-    const getAccountMeta = getAccountMetaFactory(programAddress, 'programId');
+    const getAccountMeta = getAccountMetaFactory(programAddress, 'omitted');
 
     // Original accounts.
     const originalAccounts = {
@@ -395,16 +506,39 @@ export function getRecoverNestedAssociatedTokenInstruction<
             isWritable: false,
         },
         ownerTokenMintAddress: { value: input.ownerTokenMintAddress ?? null, isSigner: false, isWritable: false },
-        walletAddress: { value: input.walletAddress ?? null, isSigner: true, isWritable: true },
+        walletAddress: { value: input.walletAddress ?? null, isSigner: 'either', isWritable: true },
         tokenProgram: { value: input.tokenProgram ?? null, isSigner: false, isWritable: false },
+        nestedTokenProgram: { value: input.nestedTokenProgram ?? null, isSigner: false, isWritable: false },
     };
     const accounts = originalAccounts as Record<keyof typeof originalAccounts, ResolvedInstructionAccount>;
+
+    // Original args.
+    const args = { ...input };
+
+    // Resolver scope.
+    const resolverScope = { programAddress, accounts, args };
 
     // Resolve default values.
     if (!accounts.tokenProgram.value) {
         accounts.tokenProgram.value =
             'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb' as Address<'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'>;
     }
+    if (!accounts.nestedTokenProgram.value) {
+        if (hasRecoverNestedMultiSigners(resolverScope)) {
+            accounts.nestedTokenProgram.value = getNonNullResolvedInstructionInput(
+                'tokenProgram',
+                accounts.tokenProgram.value,
+            );
+        }
+    }
+
+    // Remaining accounts.
+    const remainingAccounts: AccountMeta[] = (args.multiSigners ?? []).map(value =>
+        getNonNullResolvedInstructionInput(
+            'multiSigners',
+            getAccountMeta('multiSigners', { value, isSigner: true, isWritable: false }),
+        ),
+    );
 
     return Object.freeze({
         accounts: [
@@ -415,7 +549,9 @@ export function getRecoverNestedAssociatedTokenInstruction<
             getAccountMeta('ownerTokenMintAddress', accounts.ownerTokenMintAddress),
             getAccountMeta('walletAddress', accounts.walletAddress),
             getAccountMeta('tokenProgram', accounts.tokenProgram),
-        ],
+            getAccountMeta('nestedTokenProgram', accounts.nestedTokenProgram),
+            ...remainingAccounts,
+        ].filter(<T>(x: T | undefined): x is T => x !== undefined),
         data: getRecoverNestedAssociatedTokenInstructionDataEncoder().encode({}),
         programAddress,
     } as RecoverNestedAssociatedTokenInstruction<
@@ -440,8 +576,17 @@ export function getRecoverNestedAssociatedTokenInstruction<
             TAccountOwnerTokenMintAddress,
             InstructionAccountInputAddress<TAccountOwnerTokenMintAddress>
         >,
-        ResolvedInstructionAccountMeta<TAccountWalletAddress, InstructionAccountInputAddress<TAccountWalletAddress>>,
-        ResolvedInstructionAccountMeta<TAccountTokenProgram, InstructionAccountInputAddress<TAccountTokenProgram>>
+        ResolvedInstructionAccountMeta<
+            TAccountWalletAddress,
+            InstructionAccountInputAddress<TAccountWalletAddress>,
+            WritableSignerAccount<InstructionAccountInputAddress<TAccountWalletAddress>> &
+                AccountSignerMeta<InstructionAccountInputAddress<TAccountWalletAddress>>
+        >,
+        ResolvedInstructionAccountMeta<TAccountTokenProgram, InstructionAccountInputAddress<TAccountTokenProgram>>,
+        ResolvedInstructionAccountMeta<
+            TAccountNestedTokenProgram,
+            InstructionAccountInputAddress<TAccountNestedTokenProgram>
+        >
     >);
 }
 
@@ -461,10 +606,12 @@ export type ParsedRecoverNestedAssociatedTokenInstruction<
         ownerAssociatedAccountAddress: TAccountMetas[3];
         /** Token mint for the owner associated token account. */
         ownerTokenMintAddress: TAccountMetas[4];
-        /** Wallet address for the owner associated token account. */
+        /** Wallet address for the owner associated token account, or its multisignature account. */
         walletAddress: TAccountMetas[5];
-        /** SPL Token program. */
+        /** Token program for the owner mint. */
         tokenProgram: TAccountMetas[6];
+        /** Optional token program for the nested mint, if different from the owner mint's token program. Required when the wallet is a multisig. */
+        nestedTokenProgram?: TAccountMetas[7] | undefined;
     };
     data: RecoverNestedAssociatedTokenInstructionData;
 };
@@ -489,6 +636,12 @@ export function parseRecoverNestedAssociatedTokenInstruction<
         accountIndex += 1;
         return accountMeta;
     };
+    let optionalAccountsRemaining = instruction.accounts.length - 7;
+    const getNextOptionalAccount = () => {
+        if (optionalAccountsRemaining === 0) return undefined;
+        optionalAccountsRemaining -= 1;
+        return getNextAccount();
+    };
     return {
         programAddress: instruction.programAddress,
         accounts: {
@@ -499,6 +652,7 @@ export function parseRecoverNestedAssociatedTokenInstruction<
             ownerTokenMintAddress: getNextAccount(),
             walletAddress: getNextAccount(),
             tokenProgram: getNextAccount(),
+            nestedTokenProgram: getNextOptionalAccount(),
         },
         data: getRecoverNestedAssociatedTokenInstructionDataDecoder().decode(instruction.data),
     };

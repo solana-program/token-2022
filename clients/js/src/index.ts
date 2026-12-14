@@ -1,5 +1,5 @@
 export * from './generated';
-export * from './hooked';
+export * from './hooked/extensions';
 
 // Generated overrides (must be re-exported explicitly).
 export {
