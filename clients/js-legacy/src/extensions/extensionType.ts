@@ -65,6 +65,11 @@ function addTypeAndLengthToLen(len: number): number {
     return len + TYPE_SIZE + LENGTH_SIZE;
 }
 
+// The program pads an account that would otherwise be the size of a multisig.
+function adjustLenForMultisig(len: number): number {
+    return len === MULTISIG_SIZE ? len + TYPE_SIZE : len;
+}
+
 function isVariableLengthExtension(e: ExtensionType): boolean {
     switch (e) {
         case ExtensionType.TokenMetadata:
@@ -266,11 +271,7 @@ function getLen(
                     return addTypeAndLengthToLen(len);
                 })
                 .reduce((a, b) => a + b, 0);
-        if (accountLength === MULTISIG_SIZE) {
-            return accountLength + TYPE_SIZE;
-        } else {
-            return accountLength;
-        }
+        return adjustLenForMultisig(accountLength);
     }
 }
 
@@ -330,8 +331,12 @@ export function getNewAccountLenForExtensionLen(
     const mint = unpackMint(address, info, programId);
     const extensionData = getExtensionData(extensionType, mint.tlvData);
 
+    // Not `info.data.length`, which also counts the padding of an already padded mint.
+    const currentLen = getExtensionTypes(mint.tlvData)
+        .map(type => addTypeAndLengthToLen(getExtensionData(type, mint.tlvData)!.length))
+        .reduce((a, b) => a + b, ACCOUNT_SIZE + ACCOUNT_TYPE_SIZE);
     const currentExtensionLen = extensionData ? addTypeAndLengthToLen(extensionData.length) : 0;
     const newExtensionLen = addTypeAndLengthToLen(extensionLen);
 
-    return info.data.length + newExtensionLen - currentExtensionLen;
+    return adjustLenForMultisig(currentLen + newExtensionLen - currentExtensionLen);
 }

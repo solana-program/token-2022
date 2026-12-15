@@ -3,13 +3,17 @@ import { expect } from 'chai';
 import { pack } from '@solana/spl-token-metadata';
 import type { Mint } from '../../src';
 import {
+    ACCOUNT_SIZE,
+    AccountType,
     ExtensionType,
     getAccountLen,
     getAccountLenForMint,
     getAccountTypeOfMintType,
     getExtensionTypes,
     getMintLen,
+    getNewAccountLenForExtensionLen,
     MULTISIG_SIZE,
+    TOKEN_2022_PROGRAM_ID,
     TYPE_SIZE,
 } from '../../src';
 
@@ -125,5 +129,29 @@ describe('extension type parsing', () => {
         expect(getAccountLenForMint(mint)).to.equal(
             getAccountLen([ExtensionType.NonTransferableAccount, ExtensionType.ImmutableOwner]),
         );
+    });
+
+    describe('resizing a mint', () => {
+        const newMintLen = (tlvData: Buffer, extensionLen: number) => {
+            const info = {
+                data: Buffer.concat([Buffer.alloc(ACCOUNT_SIZE), Buffer.from([AccountType.Mint]), tlvData]),
+                executable: false,
+                lamports: 0,
+                owner: TOKEN_2022_PROGRAM_ID,
+            };
+            return getNewAccountLenForExtensionLen(info, PublicKey.default, ExtensionType.TokenMetadata, extensionLen);
+        };
+
+        it('adds padding when the new size is the multisig size', () => {
+            const withoutMetadata = tlvData.subarray(0, tlvData.length - metadataHeader.length - metadata.length);
+            expect(newMintLen(withoutMetadata, metadata.length)).to.equal(MULTISIG_SIZE + TYPE_SIZE);
+            expect(newMintLen(withoutMetadata, metadata.length + 1)).to.equal(MULTISIG_SIZE + 1);
+        });
+
+        it('does not count the padding that is already there', () => {
+            const padded = Buffer.concat([tlvData, Buffer.alloc(TYPE_SIZE)]);
+            expect(newMintLen(padded, metadata.length)).to.equal(MULTISIG_SIZE + TYPE_SIZE);
+            expect(newMintLen(padded, metadata.length + 1)).to.equal(MULTISIG_SIZE + 1);
+        });
     });
 });
