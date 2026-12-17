@@ -63,7 +63,7 @@
         "@solana/zk-sdk": "^0.5.4",
         "@types/node": "^26",
         "litesvm": "^1.6.4",
-        "oxfmt": "^0.80.0",
+        "oxfmt": "^0.82.0",
         "oxlint": "^1.70.0",
         "oxlint-tsgolint": "^7.0.2001",
         "rimraf": "^6.0.1",
