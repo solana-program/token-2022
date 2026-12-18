@@ -34,6 +34,15 @@ use {
     std::{process::exit, rc::Rc, str::FromStr, sync::Arc, time::Duration},
 };
 
+fn rpc_sender(matches: &ArgMatches) -> ProgramRpcClientSendTransaction {
+    // Confidential transfers need each proof account confirmed before they can use it.
+    if matches.try_contains_id("no_wait").unwrap_or(false) && !matches.is_present("confidential") {
+        ProgramRpcClientSendTransaction::SendOnly
+    } else {
+        ProgramRpcClientSendTransaction::SendAndConfirm
+    }
+}
+
 fn get_cli_config(matches: &ArgMatches) -> solana_cli_config::Config {
     if let Some(config_file) = matches.value_of("config_file") {
         solana_cli_config::Config::load(config_file).unwrap_or_else(|_| {
@@ -131,7 +140,7 @@ impl<'a> Config<'a> {
             } else {
                 Arc::new(ProgramRpcClient::new(
                     rpc_client.clone(),
-                    ProgramRpcClientSendTransaction,
+                    rpc_sender(matches),
                 ))
             };
         Self::new_with_clients_and_ws_url(
@@ -621,4 +630,54 @@ fn signer_from_path_with_config(
         wallet_manager,
         config,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::*,
+        crate::clap_app::{app, minimum_signers_help_string, multisig_member_help_string},
+        solana_keypair::Keypair,
+        solana_transaction::Transaction,
+        spl_token_client::client::RpcClientResponse,
+    };
+
+    #[tokio::test]
+    async fn transfer_no_wait_skips_confirmation() {
+        let payer = Keypair::new();
+        let transaction = Transaction::new_signed_with_payer(
+            &[],
+            Some(&payer.pubkey()),
+            &[&payer],
+            Hash::new_unique(),
+        );
+        // The mock accepts the transaction but reports an error on confirmation.
+        let rpc = Arc::new(RpcClient::new_mock("account_in_use".into()));
+        let mint = Pubkey::new_unique().to_string();
+        let recipient = Pubkey::new_unique().to_string();
+        for flags in [&[][..], &["--no-wait"], &["--no-wait", "--confidential"]] {
+            let matches = app(
+                "9",
+                &minimum_signers_help_string(),
+                &multisig_member_help_string(),
+            )
+            .try_get_matches_from(
+                ["spl-token", "transfer", &mint, "1", &recipient]
+                    .into_iter()
+                    .chain(flags.iter().copied()),
+            )
+            .unwrap();
+            let sender = rpc_sender(matches.subcommand_matches("transfer").unwrap());
+            let client = ProgramRpcClient::new(rpc.clone(), sender);
+            let result = client.send_transaction(&transaction).await;
+            if flags == ["--no-wait"] {
+                assert_eq!(
+                    result.unwrap(),
+                    RpcClientResponse::Signature(transaction.signatures[0])
+                );
+            } else {
+                assert!(result.is_err(), "{flags:?}");
+            }
+        }
+    }
 }

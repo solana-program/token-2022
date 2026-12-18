@@ -133,7 +133,16 @@ pub trait SimulateTransactionRpc: SimulateTransaction {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct ProgramRpcClientSendTransaction;
+pub enum ProgramRpcClientSendTransaction {
+    #[default]
+    SendAndConfirm,
+    SendOnly,
+}
+
+// Keep the original unit struct constructor available to existing callers.
+#[allow(non_upper_case_globals)]
+pub const ProgramRpcClientSendTransaction: ProgramRpcClientSendTransaction =
+    ProgramRpcClientSendTransaction::SendAndConfirm;
 
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)]
@@ -153,16 +162,17 @@ impl SendTransactionRpc for ProgramRpcClientSendTransaction {
         client: &'a RpcClient,
         transaction: &'a Transaction,
     ) -> BoxFuture<'a, ProgramClientResult<Self::Output>> {
+        let mode = *self;
         Box::pin(async move {
             if !transaction.is_signed() {
                 return Err("Cannot send transaction: not fully signed".into());
             }
 
-            client
-                .send_and_confirm_transaction(transaction)
-                .await
-                .map(RpcClientResponse::Signature)
-                .map_err(Into::into)
+            let signature = match mode {
+                Self::SendAndConfirm => client.send_and_confirm_transaction(transaction).await?,
+                Self::SendOnly => client.send_transaction(transaction).await?,
+            };
+            Ok(RpcClientResponse::Signature(signature))
         })
     }
 }
