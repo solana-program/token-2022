@@ -17,7 +17,9 @@ import { createAccount } from './createAccount.js';
  * @param amount         Number of lamports to wrap
  * @param keypair        Optional keypair, defaulting to the associated token account for the native mint and `owner`
  * @param confirmOptions Options for confirming the transaction
- * @param programId      SPL Token program account
+ * @param programId          SPL Token program account
+ * @param nativeMint         Native mint account
+ * @param allowOwnerOffCurve Allow the owner account to be a PDA (Program Derived Address)
  *
  * @return Address of the new wrapped native SOL account
  */
@@ -30,16 +32,28 @@ export async function createWrappedNativeAccount(
     confirmOptions?: ConfirmOptions,
     programId = TOKEN_PROGRAM_ID,
     nativeMint = NATIVE_MINT,
+    allowOwnerOffCurve = false,
 ): Promise<PublicKey> {
     // If the amount provided is explicitly 0 or NaN, just create the account without funding it
-    if (!amount) return await createAccount(connection, payer, nativeMint, owner, keypair, confirmOptions, programId);
+    if (!amount) {
+        return await createAccount(
+            connection,
+            payer,
+            nativeMint,
+            owner,
+            keypair,
+            confirmOptions,
+            programId,
+            allowOwnerOffCurve,
+        );
+    }
 
     // If a keypair isn't provided, create the account at the owner's ATA for the native mint and return its address
     if (!keypair) {
         const associatedToken = getAssociatedTokenAddressSync(
             nativeMint,
             owner,
-            false,
+            allowOwnerOffCurve,
             programId,
             ASSOCIATED_TOKEN_PROGRAM_ID,
         );

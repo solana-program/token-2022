@@ -15,6 +15,7 @@ import { getAssociatedTokenAddressSync } from '../state/mint.js';
  * @param confirmOptions           Options for confirming the transaction
  * @param programId                SPL Token program account
  * @param associatedTokenProgramId SPL Associated Token program account
+ * @param allowOwnerOffCurve       Allow the owner account to be a PDA (Program Derived Address)
  *
  * @return Signature of the confirmed transaction
  */
@@ -27,11 +28,12 @@ export async function recoverNested(
     confirmOptions?: ConfirmOptions,
     programId = TOKEN_PROGRAM_ID,
     associatedTokenProgramId = ASSOCIATED_TOKEN_PROGRAM_ID,
+    allowOwnerOffCurve = false,
 ): Promise<TransactionSignature> {
     const ownerAssociatedToken = getAssociatedTokenAddressSync(
         mint,
         owner.publicKey,
-        false,
+        allowOwnerOffCurve,
         programId,
         associatedTokenProgramId,
     );
@@ -39,7 +41,7 @@ export async function recoverNested(
     const destinationAssociatedToken = getAssociatedTokenAddressSync(
         nestedMint,
         owner.publicKey,
-        false,
+        allowOwnerOffCurve,
         programId,
         associatedTokenProgramId,
     );
