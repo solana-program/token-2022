@@ -21,14 +21,17 @@ use {
     solana_compute_budget_interface::ComputeBudgetInstruction,
     solana_hash::Hash,
     solana_instruction::{AccountMeta, Instruction},
-    solana_message::Message,
+    solana_message::{
+        v1::{self, TransactionConfig},
+        Message, VersionedMessage,
+    },
     solana_packet::PACKET_DATA_SIZE,
     solana_program_error::ProgramError,
     solana_program_pack::Pack,
     solana_signature::Signature,
     solana_signer::{signers::Signers, Signer, SignerError},
     solana_system_interface::instruction as system_instruction,
-    solana_transaction::Transaction,
+    solana_transaction::{versioned::VersionedTransaction, Transaction},
     solana_zk_elgamal_proof_interface::{
         self as zk_elgamal_proof_program,
         instruction::{close_context_state, ContextStateInfo},
@@ -404,6 +407,48 @@ pub struct ProofAccountWithCiphertext {
     pub ciphertext_hi: PodElGamalCiphertext,
 }
 
+enum ClientTransaction {
+    Legacy(Transaction),
+    V1(VersionedTransaction),
+}
+
+// VersionedTransaction::try_new needs all signers in one collection. Token
+// methods take the instruction signers and supply the payer separately.
+struct WithPayer<'a, S> {
+    signers: &'a S,
+    payer: &'a dyn Signer,
+}
+
+impl<S: Signers> Signers for WithPayer<'_, S> {
+    fn pubkeys(&self) -> Vec<Address> {
+        let mut keys = self.signers.pubkeys();
+        keys.push(self.payer.pubkey());
+        keys
+    }
+
+    fn try_pubkeys(&self) -> Result<Vec<Address>, SignerError> {
+        let mut keys = self.signers.try_pubkeys()?;
+        keys.push(self.payer.try_pubkey()?);
+        Ok(keys)
+    }
+
+    fn sign_message(&self, message: &[u8]) -> Vec<Signature> {
+        let mut signatures = self.signers.sign_message(message);
+        signatures.push(self.payer.sign_message(message));
+        signatures
+    }
+
+    fn try_sign_message(&self, message: &[u8]) -> Result<Vec<Signature>, SignerError> {
+        let mut signatures = self.signers.try_sign_message(message)?;
+        signatures.push(self.payer.try_sign_message(message)?);
+        Ok(signatures)
+    }
+
+    fn is_interactive(&self) -> bool {
+        self.signers.is_interactive() || self.payer.is_interactive()
+    }
+}
+
 pub struct Token<T> {
     client: Arc<dyn ProgramClient<T>>,
     pubkey: Address, /* token mint */
@@ -417,6 +462,7 @@ pub struct Token<T> {
     transfer_hook_accounts: Option<Vec<AccountMeta>>,
     compute_unit_price: Option<u64>,
     compute_unit_limit: ComputeUnitLimit,
+    v1_config: Option<TransactionConfig>,
 }
 
 impl<T> fmt::Debug for Token<T> {
@@ -436,6 +482,7 @@ impl<T> fmt::Debug for Token<T> {
             .field("transfer_hook_accounts", &self.transfer_hook_accounts)
             .field("compute_unit_price", &self.compute_unit_price)
             .field("compute_unit_limit", &self.compute_unit_limit)
+            .field("v1_config", &self.v1_config)
             .finish()
     }
 }
@@ -484,6 +531,7 @@ where
             transfer_hook_accounts: None,
             compute_unit_price: None,
             compute_unit_limit: ComputeUnitLimit::Default,
+            v1_config: None,
         }
     }
 
@@ -566,6 +614,28 @@ where
 
     pub fn with_compute_unit_limit(mut self, compute_unit_limit: ComputeUnitLimit) -> Self {
         self.compute_unit_limit = compute_unit_limit;
+        self
+    }
+
+    /// Build and send V1 transactions instead of legacy transactions.
+    ///
+    /// Both limits must be nonzero. The loaded accounts limit is in bytes and
+    /// the optional priority fee is the total in lamports. V1 does not use
+    /// compute budget instructions. Do not combine this with a durable nonce,
+    /// `with_compute_unit_price`, or a non-default `with_compute_unit_limit`.
+    /// Supply each required signer once. The payer is added if omitted.
+    /// Use [`Self::build_transaction`] for offline signing. Sending and simulating
+    /// require a client with versioned transaction support.
+    pub fn with_v1_transaction(
+        mut self,
+        compute_unit_limit: u32,
+        loaded_accounts_data_size_limit: u32,
+        priority_fee: Option<u64>,
+    ) -> Self {
+        let mut config = TransactionConfig::empty().with_compute_unit_limit(compute_unit_limit);
+        config.loaded_accounts_data_size_limit = Some(loaded_accounts_data_size_limit);
+        config.priority_fee = priority_fee;
+        self.v1_config = Some(config);
         self
     }
 
@@ -695,7 +765,32 @@ where
         &self,
         token_instructions: &[Instruction],
         signing_keypairs: &S,
-    ) -> TokenResult<Transaction> {
+    ) -> TokenResult<ClientTransaction> {
+        if let Some(config) = self.v1_config {
+            if config.compute_unit_limit == Some(0)
+                || config.loaded_accounts_data_size_limit == Some(0)
+            {
+                return Err(TokenError::Client(
+                    "V1 compute and loaded account data limits must be nonzero".into(),
+                ));
+            }
+            if self.nonce_account.is_some() {
+                return Err(TokenError::Client(
+                    "Durable nonces are not supported for V1 transactions".into(),
+                ));
+            }
+            if self.compute_unit_price.is_some()
+                || !matches!(self.compute_unit_limit, ComputeUnitLimit::Default)
+                || token_instructions
+                    .iter()
+                    .any(|ix| solana_compute_budget_interface::check_id(&ix.program_id))
+            {
+                return Err(TokenError::Client(
+                    "Use the V1 message config for the compute budget and priority fee".into(),
+                ));
+            }
+        }
+
         let payer_key = self.payer.pubkey();
         let fee_payer = Some(&payer_key);
         let memo = self.memo.write().unwrap().take();
@@ -725,6 +820,46 @@ where
                 .await
                 .map_err(TokenError::Client)?
         };
+
+        if let Some(config) = self.v1_config {
+            let message =
+                v1::Message::try_compile_with_config(&payer_key, &instructions, blockhash, config)
+                    .map_err(|error| TokenError::Client(error.into()))?;
+            message
+                .validate()
+                .map_err(|error| TokenError::Client(error.into()))?;
+            // Message::size excludes the version prefix and trailing signatures.
+            let signatures_size = usize::from(message.header.num_required_signatures)
+                .saturating_mul(v1::SIGNATURE_SIZE);
+            if message
+                .size()
+                .saturating_add(1)
+                .saturating_add(signatures_size)
+                > v1::MAX_TRANSACTION_SIZE
+            {
+                return Err(TokenError::Client(
+                    v1::MessageError::TransactionTooLarge.into(),
+                ));
+            }
+            let message = VersionedMessage::V1(message);
+            let transaction = if signing_keypairs
+                .try_pubkeys()
+                .map_err(TokenError::Key)?
+                .contains(&payer_key)
+            {
+                VersionedTransaction::try_new(message, signing_keypairs)
+            } else {
+                VersionedTransaction::try_new(
+                    message,
+                    &WithPayer {
+                        signers: signing_keypairs,
+                        payer: self.payer.as_ref(),
+                    },
+                )
+            }
+            .map_err(TokenError::Key)?;
+            return Ok(ClientTransaction::V1(transaction));
+        }
 
         // Simulate only after all instructions, including the placeholder limit,
         // have been added so sizing and submission use the same transaction shape.
@@ -756,7 +891,25 @@ where
             .try_partial_sign(signing_keypairs, blockhash)
             .map_err(|error| TokenError::Client(error.into()))?;
 
-        Ok(transaction)
+        Ok(ClientTransaction::Legacy(transaction))
+    }
+
+    /// Build a transaction without sending it. With a
+    /// [`ProgramOfflineClient`](crate::client::ProgramOfflineClient), this uses
+    /// the supplied blockhash and requires no network calls. Legacy transactions
+    /// can be partially signed. V1 requires the full signer set.
+    pub async fn build_transaction<S: Signers>(
+        &self,
+        token_instructions: &[Instruction],
+        signing_keypairs: &S,
+    ) -> TokenResult<VersionedTransaction> {
+        match self
+            .construct_tx(token_instructions, signing_keypairs)
+            .await?
+        {
+            ClientTransaction::Legacy(tx) => Ok(tx.into()),
+            ClientTransaction::V1(tx) => Ok(tx),
+        }
     }
 
     pub async fn simulate_ixs<S: Signers>(
@@ -768,10 +921,11 @@ where
             .construct_tx(token_instructions, signing_keypairs)
             .await?;
 
-        self.client
-            .simulate_transaction(&transaction)
-            .await
-            .map_err(TokenError::Client)
+        match transaction {
+            ClientTransaction::Legacy(tx) => self.client.simulate_transaction(&tx).await,
+            ClientTransaction::V1(tx) => self.client.simulate_versioned_transaction(&tx).await,
+        }
+        .map_err(TokenError::Client)
     }
 
     pub async fn process_ixs<S: Signers>(
@@ -783,10 +937,11 @@ where
             .construct_tx(token_instructions, signing_keypairs)
             .await?;
 
-        self.client
-            .send_transaction(&transaction)
-            .await
-            .map_err(TokenError::Client)
+        match transaction {
+            ClientTransaction::Legacy(tx) => self.client.send_transaction(&tx).await,
+            ClientTransaction::V1(tx) => self.client.send_versioned_transaction(&tx).await,
+        }
+        .map_err(TokenError::Client)
     }
 
     #[allow(clippy::too_many_arguments)]
