@@ -22,6 +22,8 @@ import {
     resolveExtraAccountMeta,
     TokenInstruction,
     TransferHookInstruction,
+    transferCheckedWithTransferHook,
+    transferCheckedWithFeeAndTransferHook,
     createInitializeTransferHookInstruction,
     createUpdateTransferHookInstruction,
     initializeTransferHookInstructionData,
@@ -30,7 +32,15 @@ import {
 import { expect, use } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import type { Connection } from '@solana/web3.js';
-import { Keypair, PublicKey, TransactionInstruction } from '@solana/web3.js';
+import {
+    ComputeBudgetProgram,
+    Keypair,
+    PublicKey,
+    Transaction,
+    TransactionInstruction,
+    TransactionMessage,
+    VersionedTransaction,
+} from '@solana/web3.js';
 import { getConnection } from '../common';
 use(chaiAsPromised);
 
@@ -547,6 +557,105 @@ describe('transferHook', () => {
             addressConfig: addressConfig(new Uint8Array(seeds)),
             isSigner,
             isWritable,
+        });
+
+        describe('transfer hook compute budget', () => {
+            const payer = Keypair.generate();
+            const extra = PublicKey.unique();
+            let sent: Transaction | undefined;
+            let probe: VersionedTransaction | undefined;
+
+            beforeEach(() => {
+                sent = undefined;
+                probe = undefined;
+                connection.getAccountInfo = createMockFetchAccountDataFn([fixedAddress(extra, false, false)]);
+                connection.sendTransaction = async transaction => {
+                    if (!(transaction instanceof Transaction)) throw new Error('Expected legacy transfer');
+                    sent = transaction;
+                    return 'signature';
+                };
+                connection.confirmTransaction = async () => ({ context: { slot: 1 }, value: { err: null } });
+            });
+
+            function simulate(unitsConsumed?: number, err: string | null = null) {
+                connection.simulateTransaction = async (tx, options) => {
+                    if (!(tx instanceof VersionedTransaction)) throw new Error('Expected an unsigned probe');
+                    probe = tx;
+                    expect(options).to.include({ replaceRecentBlockhash: true, sigVerify: false });
+                    return { context: { slot: 1 }, value: { err, logs: null, unitsConsumed } };
+                };
+            }
+
+            function transfer(price?: bigint, withFee = false) {
+                const args = [
+                    connection,
+                    payer,
+                    sourcePubkey,
+                    mintPubkey,
+                    destinationPubkey,
+                    payer,
+                    amount,
+                    decimals,
+                ] as const;
+                const options =
+                    price === undefined
+                        ? withFee
+                            ? { commitment: 'confirmed' as const }
+                            : undefined
+                        : { computeUnitPriceMicroLamports: price };
+                return withFee
+                    ? transferCheckedWithFeeAndTransferHook(...args, 1n, [], options, TOKEN_2022_PROGRAM_ID)
+                    : transferCheckedWithTransferHook(...args, [], options, TOKEN_2022_PROGRAM_ID);
+            }
+
+            it('simulates with the resolved hook accounts and rounds up the buffered limit', async () => {
+                simulate(240_001);
+                await transfer(2500n);
+                const [limit, price, instruction] = sent!.instructions;
+                expect(limit).to.eql(ComputeBudgetProgram.setComputeUnitLimit({ units: 264_002 }));
+                expect(price).to.eql(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 2500n }));
+                expect(instruction.keys.map(key => key.pubkey)).to.deep.include(extra);
+                const message = TransactionMessage.decompile(probe!.message);
+                expect(message.instructions[0]).to.eql(ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }));
+                expect(message.instructions[1]).to.eql(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 0 }));
+                const simulated = message.instructions[2];
+                expect(simulated.programId).to.eql(instruction.programId);
+                expect(simulated.data).to.eql(instruction.data);
+                expect(simulated.keys.map(key => key.pubkey)).to.eql(instruction.keys.map(key => key.pubkey));
+            });
+
+            it('caps the limit for a fee transfer and accepts a zero priority price', async () => {
+                simulate(1_390_000);
+                await transfer(0n, true);
+                expect(sent!.instructions[0]).to.eql(ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }));
+                expect(sent!.instructions[1]).to.eql(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 0 }));
+            });
+
+            it('skips simulation and budget instructions by default', async () => {
+                simulate();
+                await transfer();
+                expect(sent!.instructions).to.have.length(1);
+                await transfer(undefined, true);
+                expect(probe).to.equal(undefined);
+                expect(sent!.instructions).to.have.length(1);
+            });
+
+            it('does not send after a failed simulation or missing usage', async () => {
+                simulate(100, 'AccountNotFound');
+                await expect(transfer(1n)).to.be.rejectedWith('AccountNotFound');
+                simulate();
+                await expect(transfer(1n, true)).to.be.rejectedWith('invalid compute usage');
+                expect(sent).to.equal(undefined);
+            });
+
+            it('rejects prices outside u64 before simulation', async () => {
+                simulate(100);
+                for (const price of [-1n, 2n ** 64n]) {
+                    await expect(transfer(price)).to.be.rejectedWith(RangeError);
+                }
+                expect(probe).to.equal(undefined);
+                expect(sent).to.equal(undefined);
+            });
         });
 
         it('can add extra account metas for execute', async () => {
