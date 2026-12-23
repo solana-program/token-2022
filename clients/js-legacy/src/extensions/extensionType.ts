@@ -43,15 +43,15 @@ export enum ExtensionType {
     NonTransferableAccount,
     TransferHook,
     TransferHookAccount,
-    // ConfidentialTransferFee, // Not implemented yet
-    // ConfidentialTransferFeeAmount, // Not implemented yet
-    MetadataPointer = 18, // Remove number once above extensions implemented
-    TokenMetadata = 19, // Remove number once above extensions implemented
+    ConfidentialTransferFeeConfig,
+    ConfidentialTransferFeeAmount,
+    MetadataPointer,
+    TokenMetadata,
     GroupPointer = 20,
     TokenGroup = 21,
     GroupMemberPointer = 22,
     TokenGroupMember = 23,
-    // ConfidentialMintBurn, // Not implemented yet
+    ConfidentialMintBurn = 24,
     ScaledUiAmountConfig = 25,
     PausableConfig = 26,
     PausableAccount = 27,
@@ -95,6 +95,12 @@ export function getTypeLen(e: ExtensionType): number {
             return 65;
         case ExtensionType.ConfidentialTransferAccount:
             return 295;
+        case ExtensionType.ConfidentialTransferFeeConfig:
+            return 129;
+        case ExtensionType.ConfidentialTransferFeeAmount:
+            return 64;
+        case ExtensionType.ConfidentialMintBurn:
+            return 196;
         case ExtensionType.CpiGuard:
             return CPI_GUARD_SIZE;
         case ExtensionType.DefaultAccountState:
@@ -150,12 +156,14 @@ export function isMintExtension(e: ExtensionType): boolean {
         case ExtensionType.InterestBearingConfig:
         case ExtensionType.PermanentDelegate:
         case ExtensionType.TransferHook:
+        case ExtensionType.ConfidentialTransferFeeConfig:
         case ExtensionType.MetadataPointer:
         case ExtensionType.TokenMetadata:
         case ExtensionType.GroupPointer:
         case ExtensionType.GroupMemberPointer:
         case ExtensionType.TokenGroup:
         case ExtensionType.TokenGroupMember:
+        case ExtensionType.ConfidentialMintBurn:
         case ExtensionType.ScaledUiAmountConfig:
         case ExtensionType.PausableConfig:
         case ExtensionType.PermissionedBurn:
@@ -168,6 +176,7 @@ export function isMintExtension(e: ExtensionType): boolean {
         case ExtensionType.CpiGuard:
         case ExtensionType.NonTransferableAccount:
         case ExtensionType.TransferHookAccount:
+        case ExtensionType.ConfidentialTransferFeeAmount:
         case ExtensionType.PausableAccount:
             return false;
         default:
@@ -184,6 +193,7 @@ export function isAccountExtension(e: ExtensionType): boolean {
         case ExtensionType.CpiGuard:
         case ExtensionType.NonTransferableAccount:
         case ExtensionType.TransferHookAccount:
+        case ExtensionType.ConfidentialTransferFeeAmount:
         case ExtensionType.PausableAccount:
             return true;
         case ExtensionType.Uninitialized:
@@ -195,12 +205,14 @@ export function isAccountExtension(e: ExtensionType): boolean {
         case ExtensionType.InterestBearingConfig:
         case ExtensionType.PermanentDelegate:
         case ExtensionType.TransferHook:
+        case ExtensionType.ConfidentialTransferFeeConfig:
         case ExtensionType.MetadataPointer:
         case ExtensionType.TokenMetadata:
         case ExtensionType.GroupPointer:
         case ExtensionType.GroupMemberPointer:
         case ExtensionType.TokenGroup:
         case ExtensionType.TokenGroupMember:
+        case ExtensionType.ConfidentialMintBurn:
         case ExtensionType.ScaledUiAmountConfig:
         case ExtensionType.PausableConfig:
         case ExtensionType.PermissionedBurn:
@@ -221,6 +233,9 @@ export function getAccountTypeOfMintType(e: ExtensionType): ExtensionType[] {
             return [ExtensionType.NonTransferableAccount, ExtensionType.ImmutableOwner];
         case ExtensionType.TransferHook:
             return [ExtensionType.TransferHookAccount];
+        case ExtensionType.ConfidentialTransferFeeConfig:
+            // The program initializes `ConfidentialTransferFeeAmount` together with `ConfidentialTransferAccount`.
+            return [ExtensionType.ConfidentialTransferFeeAmount];
         case ExtensionType.PausableConfig:
             return [ExtensionType.PausableAccount];
         case ExtensionType.TransferFeeAmount:
@@ -237,10 +252,12 @@ export function getAccountTypeOfMintType(e: ExtensionType): ExtensionType[] {
         case ExtensionType.PermanentDelegate:
         case ExtensionType.NonTransferableAccount:
         case ExtensionType.TransferHookAccount:
+        case ExtensionType.ConfidentialTransferFeeAmount:
         case ExtensionType.GroupPointer:
         case ExtensionType.GroupMemberPointer:
         case ExtensionType.TokenGroup:
         case ExtensionType.TokenGroupMember:
+        case ExtensionType.ConfidentialMintBurn:
         case ExtensionType.ScaledUiAmountConfig:
         case ExtensionType.PausableAccount:
         case ExtensionType.PermissionedBurn:

@@ -4,6 +4,7 @@ import { pack } from '@solana/spl-token-metadata';
 import type { Mint } from '../../src';
 import {
     ACCOUNT_SIZE,
+    ACCOUNT_TYPE_SIZE,
     AccountType,
     ExtensionType,
     getAccountLen,
@@ -129,6 +130,50 @@ describe('extension type parsing', () => {
         expect(getAccountLenForMint(mint)).to.equal(
             getAccountLen([ExtensionType.NonTransferableAccount, ExtensionType.ImmutableOwner]),
         );
+    });
+
+    describe('mints with fees and confidential transfers', () => {
+        // Extension numbers and lengths as the program writes them
+        const extension = (type: number, length: number) =>
+            Buffer.concat([Buffer.from([type, 0, length, 0]), Buffer.alloc(length)]);
+        const tlvData = Buffer.concat([
+            extension(1, 108), // TransferFeeConfig
+            extension(4, 65), // ConfidentialTransferMint
+            extension(16, 129), // ConfidentialTransferFeeConfig
+        ]);
+        const withMintBurn = Buffer.concat([tlvData, extension(24, 196)]); // ConfidentialMintBurn
+
+        it('maps the mint extensions to account extensions', () => {
+            expect(getExtensionTypes(withMintBurn).flatMap(getAccountTypeOfMintType)).to.deep.equal([
+                ExtensionType.TransferFeeAmount,
+                ExtensionType.ConfidentialTransferAccount,
+                17, // ConfidentialTransferFeeAmount
+                ExtensionType.Uninitialized,
+            ]);
+        });
+
+        it('includes space for the withheld confidential fees in a token account', () => {
+            const mint: Mint = {
+                address: PublicKey.default,
+                mintAuthority: null,
+                supply: 0n,
+                decimals: 9,
+                isInitialized: true,
+                freezeAuthority: null,
+                tlvData,
+            };
+            const withoutConfidentialFees = getAccountLen([
+                ExtensionType.TransferFeeAmount,
+                ExtensionType.ConfidentialTransferAccount,
+            ]);
+            expect(getAccountLenForMint(mint)).to.equal(withoutConfidentialFees + 4 + 64);
+        });
+
+        it('calculates the mint size', () => {
+            expect(getMintLen(getExtensionTypes(withMintBurn))).to.equal(
+                ACCOUNT_SIZE + ACCOUNT_TYPE_SIZE + withMintBurn.length,
+            );
+        });
     });
 
     describe('resizing a mint', () => {
