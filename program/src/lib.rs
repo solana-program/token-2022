@@ -34,13 +34,13 @@ use {
 /// Convert the UI representation of a token amount (using the decimals field
 /// defined in its mint) to the raw amount
 pub fn ui_amount_to_amount(ui_amount: f64, decimals: u8) -> u64 {
-    (ui_amount * 10_usize.pow(decimals as u32) as f64).round() as u64
+    (ui_amount * 10_f64.powi(decimals as i32)).round() as u64
 }
 
 /// Convert a raw amount to its UI representation (using the decimals field
 /// defined in its mint)
 pub fn amount_to_ui_amount(amount: u64, decimals: u8) -> f64 {
-    amount as f64 / 10_usize.pow(decimals as u32) as f64
+    amount as f64 / 10_f64.powi(decimals as i32)
 }
 
 /// Convert a raw amount to its UI representation (using the decimals field
@@ -160,6 +160,7 @@ mod tests {
             ("1.005", 3),
             ("0.000000015", 9),
             ("8.50228288", 9),
+            ("0.0000000001", 20),
         ] {
             assert_eq!(
                 ui_amount_to_amount(ui_amount.parse().unwrap(), decimals),
@@ -167,5 +168,13 @@ mod tests {
                 "{ui_amount} with {decimals} decimals",
             );
         }
+    }
+
+    #[test]
+    fn test_amount_to_ui_amount() {
+        assert_eq!(amount_to_ui_amount(29, 2), 0.29);
+        assert_eq!(amount_to_ui_amount(1_005, 3), 1.005);
+        assert_eq!(amount_to_ui_amount(10_000_000_000, 20), 0.0000000001);
+        assert_eq!(amount_to_ui_amount(0, u8::MAX), 0.0);
     }
 }
