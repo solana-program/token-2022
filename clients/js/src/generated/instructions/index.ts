@@ -26,6 +26,7 @@ export * from './configureConfidentialTransferAccount';
 export * from './configureConfidentialTransferAccountWithRegistry';
 export * from './createAssociatedToken';
 export * from './createAssociatedTokenIdempotent';
+export * from './createAssociatedTokenWithArgs';
 export * from './createNativeMint';
 export * from './disableConfidentialCredits';
 export * from './disableCpiGuard';

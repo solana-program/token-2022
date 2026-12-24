@@ -1,7 +1,6 @@
 #![allow(clippy::arithmetic_side_effects)]
 use {
     crate::{
-        bench::*,
         clap_app::*,
         config::{Config, MintInfo},
         encryption_keypair::*,
@@ -23,19 +22,19 @@ use {
     solana_clap_v3_utils::{
         input_parsers::{pubkey_of_signer, pubkeys_of_multiple_signers, Amount},
         keypair::signer_from_path,
+        offline::SIGNER_ARG,
     },
     solana_cli_output::{
         display::build_balance_message, return_signers_data, CliSignOnlyData, CliSignature,
         OutputFormat, QuietDisplay, ReturnSignersConfig, VerboseDisplay,
     },
-    solana_client::rpc_request::TokenAccountsFilter,
+    solana_instruction::AccountMeta,
+    solana_keypair::Keypair,
+    solana_program_option::COption,
+    solana_pubkey::Pubkey,
     solana_remote_wallet::remote_wallet::RemoteWalletManager,
-    solana_sdk::{
-        instruction::AccountMeta,
-        program_option::COption,
-        pubkey::Pubkey,
-        signature::{Keypair, Signer},
-    },
+    solana_rpc_client_api::request::TokenAccountsFilter,
+    solana_signer::Signer,
     solana_system_interface::program as system_program,
     solana_zk_elgamal_proof_interface::proof_data::{
         BatchedRangeProofContext, BatchedRangeProofU128Data, BatchedRangeProofU256Data,
@@ -43,7 +42,7 @@ use {
     },
     solana_zk_sdk::encryption::{
         auth_encryption::AeKey,
-        derivation::derive_confidential_keys,
+        derivation::{derive_confidential_keys_from_signature, STANDARD_DERIVATION_MESSAGE},
         elgamal::{self, ElGamalKeypair},
         pedersen::{Pedersen, PedersenOpening},
     },
@@ -135,6 +134,16 @@ pub type CommandResult = Result<String, Error>;
 fn push_signer_with_dedup(signer: Arc<dyn Signer>, bulk_signers: &mut BulkSigners) {
     if !bulk_signers.contains(&signer) {
         bulk_signers.push(signer);
+    }
+}
+
+fn attach_memo(
+    token: &Token<ProgramRpcClientSendTransaction>,
+    memo: Option<&str>,
+    signers: &[Arc<dyn Signer>],
+) {
+    if let Some(text) = memo {
+        token.with_memo(text, signers.iter().map(|signer| signer.pubkey()).collect());
     }
 }
 
@@ -352,7 +361,7 @@ async fn command_create_token(
 
     if enable_confidential_mint_burn {
         let (supply_elgamal_keypair, supply_aes_key) =
-            derive_confidential_keys(config.default_signer()?.as_ref(), b"").unwrap();
+            derive_confidential_keys(config.default_signer()?.as_ref()).unwrap();
         // encrypt the initial 0 supply
         let decryptable_supply = supply_aes_key.encrypt(0).into();
 
@@ -369,13 +378,9 @@ async fn command_create_token(
             auditor_elgamal_pubkey: None,
         });
         if transfer_fee.is_some() {
-            // Deriving ElGamal key from default signer. Custom ElGamal keys
-            // will be supported in the future once upgrading to clap-v3.
-            //
-            // NOTE: Seed bytes are hardcoded to be empty bytes for now. They
-            // will be updated once custom ElGamal keys are supported.
+            // Withdraw-withheld authority ElGamal key is derived from the default signer.
             let (elgamal_keypair, _) =
-                derive_confidential_keys(config.default_signer()?.as_ref(), b"").unwrap();
+                derive_confidential_keys(config.default_signer()?.as_ref()).unwrap();
             extensions.push(
                 ExtensionInitializationParams::ConfidentialTransferFeeConfig {
                     authority: Some(authority),
@@ -399,9 +404,7 @@ async fn command_create_token(
         });
     }
 
-    if let Some(text) = memo {
-        token.with_memo(text, bulk_signers.iter().map(|s| s.pubkey()).collect());
-    }
+    attach_memo(&token, memo.as_deref(), &bulk_signers);
 
     // CLI checks that only one is set
     if metadata_address.is_some() || enable_metadata {
@@ -1325,7 +1328,7 @@ async fn command_transfer(
     no_wait: bool,
     allow_non_system_account_recipient: bool,
     transfer_hook_accounts: Option<Vec<AccountMeta>>,
-    confidential_transfer_args: Option<&ConfidentialTransferArgs>,
+    confidential_transfer_args: Option<ConfidentialTransferArgs>,
 ) -> CommandResult {
     let mint_info = config
         .get_mint_info(&token_pubkey, mint_decimals, None)
@@ -1581,14 +1584,15 @@ async fn command_transfer(
         (recipient_token_account, fundable_owner)
     };
 
-    // set up memo if provided...
-    if let Some(text) = memo {
-        token.with_memo(text, vec![config.default_signer()?.pubkey()]);
+    // The next transaction sent takes the memo, so confidential transfers
+    // attach it after the proof setup.
+    if confidential_transfer_args.is_none() {
+        attach_memo(&token, memo.as_deref(), &bulk_signers);
     }
 
     // fetch confidential transfer info for recipient and auditor
     let (recipient_elgamal_pubkey, auditor_elgamal_pubkey) = if let Some(args) =
-        confidential_transfer_args
+        &confidential_transfer_args
     {
         if !config.sign_only {
             // we can use the mint data from the start of the function, but will require
@@ -1717,6 +1721,11 @@ async fn command_transfer(
             let extension = state
                 .get_extension::<ConfidentialTransferAccount>()
                 .unwrap();
+            let (sender_elgamal_keypair, sender_aes_key) = confidential_keys_matching(
+                args.sender_keys,
+                args.sender_signer.as_ref(),
+                &extension.elgamal_pubkey,
+            )?;
             let transfer_account_info = TransferAccountInfo::new(extension);
 
             let TransferProofData {
@@ -1726,8 +1735,8 @@ async fn command_transfer(
             } = transfer_account_info
                 .generate_split_transfer_proof_data(
                     transfer_balance,
-                    &args.sender_elgamal_keypair,
-                    &args.sender_aes_key,
+                    &sender_elgamal_keypair,
+                    &sender_aes_key,
                     &recipient_elgamal_pubkey,
                     auditor_elgamal_pubkey.as_ref(),
                 )
@@ -1816,6 +1825,7 @@ async fn command_transfer(
                 ciphertext_hi: transfer_amount_auditor_ciphertext_hi,
             };
 
+            attach_memo(&token, memo.as_deref(), &bulk_signers);
             let transfer_result = token
                 .confidential_transfer_transfer(
                     &sender,
@@ -1826,8 +1836,8 @@ async fn command_transfer(
                     Some(&range_proof_pubkey),
                     transfer_balance,
                     Some(transfer_account_info),
-                    &args.sender_elgamal_keypair,
-                    &args.sender_aes_key,
+                    &sender_elgamal_keypair,
+                    &sender_aes_key,
                     &recipient_elgamal_pubkey,
                     auditor_elgamal_pubkey.as_ref(),
                     &bulk_signers,
@@ -1949,6 +1959,11 @@ async fn command_transfer(
             let extension = state
                 .get_extension::<ConfidentialTransferAccount>()
                 .unwrap();
+            let (sender_elgamal_keypair, sender_aes_key) = confidential_keys_matching(
+                args.sender_keys,
+                args.sender_signer.as_ref(),
+                &extension.elgamal_pubkey,
+            )?;
             let transfer_account_info = TransferAccountInfo::new(extension);
 
             let TransferWithFeeProofData {
@@ -1960,8 +1975,8 @@ async fn command_transfer(
             } = transfer_account_info
                 .generate_split_transfer_with_fee_proof_data(
                     transfer_balance,
-                    &args.sender_elgamal_keypair,
-                    &args.sender_aes_key,
+                    &sender_elgamal_keypair,
+                    &sender_aes_key,
                     &recipient_elgamal_pubkey,
                     auditor_elgamal_pubkey.as_ref(),
                     &withdraw_withheld_authority_elgamal_pubkey,
@@ -2079,6 +2094,7 @@ async fn command_transfer(
                 ciphertext_hi: transfer_amount_auditor_ciphertext_hi,
             };
 
+            attach_memo(&token, memo.as_deref(), &bulk_signers);
             let transfer_result = token
                 .confidential_transfer_transfer_with_fee(
                     &sender,
@@ -2091,8 +2107,8 @@ async fn command_transfer(
                     Some(&range_proof_pubkey),
                     transfer_balance,
                     Some(transfer_account_info),
-                    &args.sender_elgamal_keypair,
-                    &args.sender_aes_key,
+                    &sender_elgamal_keypair,
+                    &sender_aes_key,
                     &recipient_elgamal_pubkey,
                     auditor_elgamal_pubkey.as_ref(),
                     &withdraw_withheld_authority_elgamal_pubkey,
@@ -2204,18 +2220,15 @@ async fn command_burn(
     account: Pubkey,
     owner: Pubkey,
     ui_amount: Amount,
-    mint_address: Option<Pubkey>,
-    mint_decimals: Option<u8>,
+    mint_info: MintInfo,
     use_unchecked_instruction: bool,
     permissioned_burn_authority: Option<Pubkey>,
     memo: Option<String>,
     bulk_signers: BulkSigners,
-    confidential: bool,
+    use_confidential: bool,
+    account_keys: Option<(ElGamalKeypair, AeKey)>,
+    owner_signer: Arc<dyn Signer>,
 ) -> CommandResult {
-    let mint_address = config.check_account(&account, mint_address).await?;
-    let mint_info = config
-        .get_mint_info(&mint_address, mint_decimals, Some(confidential))
-        .await?;
     let decimals = if use_unchecked_instruction {
         None
     } else {
@@ -2224,13 +2237,11 @@ async fn command_burn(
 
     let token = token_client_from_config(config, &mint_info.address, decimals)?;
 
-    let use_confidential = confidential || mint_info.has_confidential_mint_burn;
-
-    let confidential_burn_args = if use_confidential {
-        Some(derive_confidential_keys(config.default_signer()?.as_ref(), b"").unwrap())
-    } else {
-        None
-    };
+    if !use_confidential && account_keys.is_some() {
+        return Err(
+            "`--elgamal-keypair` and `--aes-key` can only be used for a confidential burn".into(),
+        );
+    }
 
     let amount = match ui_amount {
         Amount::Raw(ui_amount) => ui_amount,
@@ -2256,11 +2267,13 @@ async fn command_burn(
         ),
     );
 
-    if let Some(text) = memo {
-        token.with_memo(text, vec![config.default_signer()?.pubkey()]);
+    // The next transaction sent takes the memo, so confidential burns attach
+    // it after the proof setup.
+    if !use_confidential {
+        attach_memo(&token, memo.as_deref(), &bulk_signers);
     }
 
-    let res = if let Some((source_elgamal_keypair, source_aes_key)) = confidential_burn_args {
+    if use_confidential {
         // Fetch mint info to get auditor and supply pubkeys
         let mint_account = config.get_account_checked(&mint_info.address).await?;
         let mint_state = StateWithExtensionsOwned::<Mint>::unpack(mint_account.data)
@@ -2287,11 +2300,15 @@ async fn command_burn(
         let source_account_data = config.get_account_checked(&account).await?;
         let source_state =
             StateWithExtensionsOwned::<Account>::unpack(source_account_data.data).unwrap();
-        let burn_account_info = BurnAccountInfo::new(
-            source_state
-                .get_extension::<ConfidentialTransferAccount>()
-                .unwrap(),
-        );
+        let source_extension = source_state
+            .get_extension::<ConfidentialTransferAccount>()
+            .unwrap();
+        let (source_elgamal_keypair, source_aes_key) = confidential_keys_matching(
+            account_keys,
+            owner_signer.as_ref(),
+            &source_extension.elgamal_pubkey,
+        )?;
+        let burn_account_info = BurnAccountInfo::new(source_extension);
 
         // Generate split proofs
         let BurnProofData {
@@ -2337,39 +2354,58 @@ async fn command_burn(
         let range_proof_record_account = Keypair::new();
         let range_proof_record_pubkey = range_proof_record_account.pubkey();
 
-        let _ = try_join!(
-            token.confidential_transfer_create_context_state_account(
-                &equality_proof_pubkey,
-                &context_state_authority_pubkey,
-                &equality_proof_data,
-                create_equality_proof_context_signer
-            ),
-            token.confidential_transfer_create_context_state_account(
-                &ciphertext_validity_proof_pubkey,
-                &context_state_authority_pubkey,
-                &ciphertext_validity_proof_data_with_ciphertext.proof_data,
-                create_ciphertext_validity_proof_context_signer
-            ),
-            // Range proof too large, so we must explicitly send them in chunks
-            async {
-                token
-                    .confidential_transfer_create_record_account(
-                        &range_proof_record_pubkey,
-                        &context_state_authority_pubkey,
-                        &range_proof_data,
-                        &range_proof_record_account,
-                        &context_state_authority,
-                    )
-                    .await?;
+        let (equality_proof_response, ciphertext_validity_proof_response, range_proof_responses) =
+            try_join!(
+                token.confidential_transfer_create_context_state_account(
+                    &equality_proof_pubkey,
+                    &context_state_authority_pubkey,
+                    &equality_proof_data,
+                    create_equality_proof_context_signer
+                ),
+                token.confidential_transfer_create_context_state_account(
+                    &ciphertext_validity_proof_pubkey,
+                    &context_state_authority_pubkey,
+                    &ciphertext_validity_proof_data_with_ciphertext.proof_data,
+                    create_ciphertext_validity_proof_context_signer
+                ),
+                // Range proof too large, so we must explicitly send them in chunks
+                async {
+                    let record_responses = token
+                        .confidential_transfer_create_record_account(
+                            &range_proof_record_pubkey,
+                            &context_state_authority_pubkey,
+                            &range_proof_data,
+                            &range_proof_record_account,
+                            &context_state_authority,
+                        )
+                        .await?;
 
-                token.confidential_transfer_create_context_state_account_from_record::<_, BatchedRangeProofU128Data, BatchedRangeProofContext>(
+                    let context_response = token.confidential_transfer_create_context_state_account_from_record::<_, BatchedRangeProofU128Data, BatchedRangeProofContext>(
                     &range_proof_pubkey,
                     &context_state_authority_pubkey,
                     &range_proof_record_pubkey,
                     create_range_proof_context_signer,
-                ).await
-            }
-        )?;
+                ).await?;
+
+                    Ok::<_, TokenError>((record_responses, context_response))
+                }
+            )?;
+        let mut tx_responses = vec![
+            labeled_tx_response("create equality proof context", equality_proof_response),
+            labeled_tx_response(
+                "create ciphertext validity proof context",
+                ciphertext_validity_proof_response,
+            ),
+        ];
+        push_labeled_tx_responses(
+            &mut tx_responses,
+            "create range proof record",
+            range_proof_responses.0,
+        );
+        tx_responses.push(labeled_tx_response(
+            "create range proof context",
+            range_proof_responses.1,
+        ));
 
         let ciphertext_validity_proof_account_with_ciphertext = ProofAccountWithCiphertext {
             context_state_account: ciphertext_validity_proof_pubkey,
@@ -2378,6 +2414,7 @@ async fn command_burn(
         };
 
         // Execute burn
+        attach_memo(&token, memo.as_deref(), &bulk_signers);
         let burn_result = if let Some(permissioned_auth) = permissioned_burn_authority {
             token
                 .confidential_transfer_permissioned_burn(
@@ -2417,7 +2454,12 @@ async fn command_burn(
 
         // Cleanup context state accounts
         let close_context_state_signer = &[&context_state_authority];
-        let _ = try_join!(
+        let (
+            close_equality_proof_response,
+            close_ciphertext_validity_proof_response,
+            close_range_proof_response,
+            close_range_proof_record_response,
+        ) = try_join!(
             token.confidential_transfer_close_context_state_account(
                 &equality_proof_pubkey,
                 &payer_pubkey,
@@ -2444,24 +2486,34 @@ async fn command_burn(
             ),
         )?;
 
-        burn_result?
-    } else if let Some(authority) = permissioned_burn_authority {
-        token
-            .permissioned_burn(&account, &authority, &owner, amount, &bulk_signers)
-            .await?
-    } else {
-        token.burn(&account, &owner, amount, &bulk_signers).await?
-    };
+        let burn_response = burn_result?;
+        tx_responses.push(labeled_tx_response("confidential burn", burn_response));
+        tx_responses.extend([
+            labeled_tx_response(
+                "close equality proof context",
+                close_equality_proof_response,
+            ),
+            labeled_tx_response(
+                "close ciphertext validity proof context",
+                close_ciphertext_validity_proof_response,
+            ),
+            labeled_tx_response("close range proof context", close_range_proof_response),
+            labeled_tx_response(
+                "close range proof record",
+                close_range_proof_record_response,
+            ),
+        ]);
 
-    let tx_return = finish_tx(config, &res, false).await?;
-    Ok(match tx_return {
-        TransactionReturnData::CliSignature(signature) => {
-            config.output_format.formatted_string(&signature)
-        }
-        TransactionReturnData::CliSignOnlyData(sign_only_data) => {
-            config.output_format.formatted_string(&sign_only_data)
-        }
-    })
+        finish_labeled_txs(config, tx_responses, false).await
+    } else if let Some(authority) = permissioned_burn_authority {
+        let res = token
+            .permissioned_burn(&account, &authority, &owner, amount, &bulk_signers)
+            .await?;
+        format_transaction_return(config, finish_tx(config, &res, false).await?)
+    } else {
+        let res = token.burn(&account, &owner, amount, &bulk_signers).await?;
+        format_transaction_return(config, finish_tx(config, &res, false).await?)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2475,7 +2527,8 @@ async fn command_mint(
     use_unchecked_instruction: bool,
     memo: Option<String>,
     bulk_signers: BulkSigners,
-    confidential: bool,
+    use_confidential: bool,
+    supply_keys: Option<(ElGamalKeypair, AeKey)>,
 ) -> CommandResult {
     let amount = amount_to_raw_amount(ui_amount, mint_info.decimals, None, "TOKEN_AMOUNT");
 
@@ -2489,14 +2542,21 @@ async fn command_mint(
         ),
     );
 
-    let use_confidential = confidential || mint_info.has_confidential_mint_burn;
     let confidential_mint_args = if use_confidential {
-        Some(derive_confidential_keys(config.default_signer()?.as_ref(), b"").unwrap())
+        Some(match supply_keys {
+            Some(keys) => keys,
+            None => derive_confidential_keys(config.default_signer()?.as_ref())
+                .map_err(|e| e.to_string())?,
+        })
+    } else if supply_keys.is_some() {
+        return Err(
+            "`--elgamal-keypair` and `--aes-key` can only be used for a confidential mint".into(),
+        );
     } else {
         None
     };
 
-    let res = if let Some((supply_elgamal_keypair, supply_aes_key)) = confidential_mint_args {
+    if let Some((supply_elgamal_keypair, supply_aes_key)) = confidential_mint_args {
         // Fetch mint info to get auditor pubkey and supply extension
         let mint_account = config.get_account_checked(&mint_info.address).await?;
         let mint_state = StateWithExtensionsOwned::<Mint>::unpack(mint_account.data)
@@ -2512,8 +2572,12 @@ async fn command_mint(
                 pubkey
             });
 
-        let supply_account_info =
-            SupplyAccountInfo::new(mint_state.get_extension::<ConfidentialMintBurn>().unwrap());
+        let mint_burn_extension = mint_state.get_extension::<ConfidentialMintBurn>().unwrap();
+        validate_confidential_keypair_matches(
+            &supply_elgamal_keypair,
+            &mint_burn_extension.supply_elgamal_pubkey,
+        )?;
+        let supply_account_info = SupplyAccountInfo::new(mint_burn_extension);
 
         // Fetch destination account to get destination ElGamal pubkey
         let dest_account = config.get_account_checked(&recipient).await?;
@@ -2571,39 +2635,58 @@ async fn command_mint(
 
         let token = token_client_from_config(config, &mint_info.address, None)?;
 
-        let _ = try_join!(
-            token.confidential_transfer_create_context_state_account(
-                &equality_proof_pubkey,
-                &context_state_authority_pubkey,
-                &equality_proof_data,
-                create_equality_proof_context_signer
-            ),
-            token.confidential_transfer_create_context_state_account(
-                &ciphertext_validity_proof_pubkey,
-                &context_state_authority_pubkey,
-                &ciphertext_validity_proof_data_with_ciphertext.proof_data,
-                create_ciphertext_validity_proof_context_signer
-            ),
-            // Range proof too large, so we must explicitly send them in chunks
-            async {
-                token
-                    .confidential_transfer_create_record_account(
-                        &range_proof_record_pubkey,
-                        &context_state_authority_pubkey,
-                        &range_proof_data,
-                        &range_proof_record_account,
-                        &context_state_authority,
-                    )
-                    .await?;
+        let (equality_proof_response, ciphertext_validity_proof_response, range_proof_responses) =
+            try_join!(
+                token.confidential_transfer_create_context_state_account(
+                    &equality_proof_pubkey,
+                    &context_state_authority_pubkey,
+                    &equality_proof_data,
+                    create_equality_proof_context_signer
+                ),
+                token.confidential_transfer_create_context_state_account(
+                    &ciphertext_validity_proof_pubkey,
+                    &context_state_authority_pubkey,
+                    &ciphertext_validity_proof_data_with_ciphertext.proof_data,
+                    create_ciphertext_validity_proof_context_signer
+                ),
+                // Range proof too large, so we must explicitly send them in chunks
+                async {
+                    let record_responses = token
+                        .confidential_transfer_create_record_account(
+                            &range_proof_record_pubkey,
+                            &context_state_authority_pubkey,
+                            &range_proof_data,
+                            &range_proof_record_account,
+                            &context_state_authority,
+                        )
+                        .await?;
 
-                token.confidential_transfer_create_context_state_account_from_record::<_, BatchedRangeProofU128Data, BatchedRangeProofContext>(
+                    let context_response = token.confidential_transfer_create_context_state_account_from_record::<_, BatchedRangeProofU128Data, BatchedRangeProofContext>(
                     &range_proof_pubkey,
                     &context_state_authority_pubkey,
                     &range_proof_record_pubkey,
                     create_range_proof_context_signer,
-                ).await
-            }
-        )?;
+                ).await?;
+
+                    Ok::<_, TokenError>((record_responses, context_response))
+                }
+            )?;
+        let mut tx_responses = vec![
+            labeled_tx_response("create equality proof context", equality_proof_response),
+            labeled_tx_response(
+                "create ciphertext validity proof context",
+                ciphertext_validity_proof_response,
+            ),
+        ];
+        push_labeled_tx_responses(
+            &mut tx_responses,
+            "create range proof record",
+            range_proof_responses.0,
+        );
+        tx_responses.push(labeled_tx_response(
+            "create range proof context",
+            range_proof_responses.1,
+        ));
 
         let ciphertext_validity_proof_account_with_ciphertext = ProofAccountWithCiphertext {
             context_state_account: ciphertext_validity_proof_pubkey,
@@ -2612,6 +2695,7 @@ async fn command_mint(
         };
 
         // Execute confidential mint
+        attach_memo(&token, memo.as_deref(), &bulk_signers);
         let mint_result = token
             .confidential_transfer_mint(
                 &mint_authority,
@@ -2631,7 +2715,12 @@ async fn command_mint(
 
         // Cleanup context state accounts
         let close_context_state_signer = &[&context_state_authority];
-        let _ = try_join!(
+        let (
+            close_equality_proof_response,
+            close_ciphertext_validity_proof_response,
+            close_range_proof_response,
+            close_range_proof_record_response,
+        ) = try_join!(
             token.confidential_transfer_close_context_state_account(
                 &equality_proof_pubkey,
                 &payer_pubkey,
@@ -2658,7 +2747,25 @@ async fn command_mint(
             ),
         )?;
 
-        mint_result?
+        let mint_response = mint_result?;
+        tx_responses.push(labeled_tx_response("confidential mint", mint_response));
+        tx_responses.extend([
+            labeled_tx_response(
+                "close equality proof context",
+                close_equality_proof_response,
+            ),
+            labeled_tx_response(
+                "close ciphertext validity proof context",
+                close_ciphertext_validity_proof_response,
+            ),
+            labeled_tx_response("close range proof context", close_range_proof_response),
+            labeled_tx_response(
+                "close range proof record",
+                close_range_proof_record_response,
+            ),
+        ]);
+
+        finish_labeled_txs(config, tx_responses, false).await
     } else {
         let decimals = if use_unchecked_instruction {
             None
@@ -2667,24 +2774,13 @@ async fn command_mint(
         };
 
         let token = token_client_from_config(config, &mint_info.address, decimals)?;
-        if let Some(text) = memo {
-            token.with_memo(text, vec![config.default_signer()?.pubkey()]);
-        }
+        attach_memo(&token, memo.as_deref(), &bulk_signers);
 
-        token
+        let res = token
             .mint_to(&recipient, &mint_authority, amount, &bulk_signers)
-            .await?
-    };
-
-    let tx_return = finish_tx(config, &res, false).await?;
-    Ok(match tx_return {
-        TransactionReturnData::CliSignature(signature) => {
-            config.output_format.formatted_string(&signature)
-        }
-        TransactionReturnData::CliSignOnlyData(sign_only_data) => {
-            config.output_format.formatted_string(&sign_only_data)
-        }
-    })
+            .await?;
+        format_transaction_return(config, finish_tx(config, &res, false).await?)
+    }
 }
 
 async fn command_freeze(
@@ -2873,7 +2969,7 @@ async fn command_unwrap(
         );
     }
 
-    println_display(config, format!("  Recipient: {}", &wallet_address));
+    println_display(config, format!("  Recipient: {}", wallet_address));
 
     let res = token
         .close_account(&account, &wallet_address, &wallet_address, &bulk_signers)
@@ -3205,7 +3301,12 @@ async fn command_close_mint(
     })
 }
 
-async fn command_balance(config: &Config<'_>, address: Pubkey, decrypt: bool) -> CommandResult {
+async fn command_balance(
+    config: &Config<'_>,
+    address: Pubkey,
+    decrypt: bool,
+    custom_keys: Option<&(ElGamalKeypair, AeKey)>,
+) -> CommandResult {
     let (balance, decrypted_confidential_balances) = if decrypt {
         let account_data = config.get_account_checked(&address).await?;
         let mint_address = get_token_account_mint(&account_data.data)
@@ -3221,10 +3322,12 @@ async fn command_balance(config: &Config<'_>, address: Pubkey, decrypt: bool) ->
             &mint_state,
             unix_timestamp,
         );
-        let decrypted_confidential_balances =
-            decrypt_confidential_balances(config, &account_data.data, |amount| {
-                token_amount_to_ui_amount_for_mint(amount, &mint_state, unix_timestamp)
-            })?;
+        let decrypted_confidential_balances = decrypt_confidential_balances(
+            config,
+            &account_data.data,
+            |amount| token_amount_to_ui_amount_for_mint(amount, &mint_state, unix_timestamp),
+            custom_keys,
+        )?;
         (balance, Some(decrypted_confidential_balances))
     } else {
         let balance = config
@@ -3242,7 +3345,12 @@ async fn command_balance(config: &Config<'_>, address: Pubkey, decrypt: bool) ->
     Ok(config.output_format.formatted_string(&cli_token_amount))
 }
 
-async fn command_supply(config: &Config<'_>, token: Pubkey, decrypt: bool) -> CommandResult {
+async fn command_supply(
+    config: &Config<'_>,
+    token: Pubkey,
+    decrypt: bool,
+    custom_keys: Option<&(ElGamalKeypair, AeKey)>,
+) -> CommandResult {
     let (supply, decrypted_confidential_supply) = if decrypt {
         let mint_data = config.get_account_checked(&token).await?;
         let mint_state = StateWithExtensionsOwned::<Mint>::unpack(mint_data.data.clone())
@@ -3250,10 +3358,12 @@ async fn command_supply(config: &Config<'_>, token: Pubkey, decrypt: bool) -> Co
         let unix_timestamp = mint_unix_timestamp(config, &mint_state).await?;
         let supply =
             token_amount_to_ui_amount_for_mint(mint_state.base.supply, &mint_state, unix_timestamp);
-        let decrypted_confidential_supply =
-            decrypt_confidential_supply(config, &mint_data.data, |amount| {
-                token_amount_to_ui_amount_for_mint(amount, &mint_state, unix_timestamp)
-            })?;
+        let decrypted_confidential_supply = decrypt_confidential_supply(
+            config,
+            &mint_data.data,
+            |amount| token_amount_to_ui_amount_for_mint(amount, &mint_state, unix_timestamp),
+            custom_keys,
+        )?;
         (supply, Some(decrypted_confidential_supply))
     } else {
         (config.rpc_client.get_token_supply(&token).await?, None)
@@ -3371,50 +3481,121 @@ async fn command_address(
     Ok(config.output_format.formatted_string(&cli_address))
 }
 
+/// Derives the standard confidential keys for `signer`.
+///
+/// Equivalent to `solana_zk_sdk::encryption::derivation::derive_confidential_keys`,
+/// which takes a `solana-signer` `v4` signer, while the signers here are still `v3`.
+fn derive_confidential_keys(
+    signer: &dyn Signer,
+) -> Result<(ElGamalKeypair, AeKey), Box<dyn std::error::Error>> {
+    let signature = signer.try_sign_message(STANDARD_DERIVATION_MESSAGE)?;
+    derive_confidential_keys_from_signature(&signature).map_err(Into::into)
+}
+
+fn custom_confidential_keys_of(
+    arg_matches: &ArgMatches,
+) -> Result<Option<(ElGamalKeypair, AeKey)>, Error> {
+    if arg_matches.value_of("elgamal_keypair").is_none() {
+        return Ok(None);
+    }
+
+    let elgamal_keypair = elgamal_keypair_of(arg_matches, "elgamal_keypair")
+        .map_err(|err| format!("Failed to read ElGamal keypair: {err}"))?;
+    let aes_key = aes_key_of(arg_matches, "aes_key")
+        .map_err(|err| format!("Failed to read AES key: {err}"))?;
+    Ok(Some((elgamal_keypair, aes_key)))
+}
+
+fn confidential_keys_from_matches_or_signer(
+    arg_matches: &ArgMatches,
+    signer: &dyn Signer,
+) -> Result<(ElGamalKeypair, AeKey), Error> {
+    match custom_confidential_keys_of(arg_matches)? {
+        Some(keys) => Ok(keys),
+        None => derive_confidential_keys(signer).map_err(|e| e.to_string().into()),
+    }
+}
+
 /// Derives the ElGamal keypair and AES key from a signer and checks that the
 /// derived ElGamal public key matches the one stored on-chain.
 fn derive_confidential_keys_matching(
     signer: &dyn Signer,
     expected_elgamal_pubkey: &PodElGamalPubkey,
 ) -> Result<(ElGamalKeypair, AeKey), Error> {
-    let (elgamal_keypair, aes_key) =
-        derive_confidential_keys(signer, b"").map_err(|e| e.to_string())?;
+    let (elgamal_keypair, aes_key) = derive_confidential_keys(signer).map_err(|e| e.to_string())?;
     if PodElGamalPubkey::from(*elgamal_keypair.pubkey()) == *expected_elgamal_pubkey {
         return Ok((elgamal_keypair, aes_key));
     }
-
     Err(format!(
         "The encryption key derived from signer {} does not match the encryption key {} \
-         found on-chain. Use `--owner` to specify the keypair that configured the account. \
-         Accounts configured with spl-token-cli 5.6.0 or earlier use an older key derivation \
-         that this version does not support.",
+         found on-chain. Use `--owner` to specify the keypair that configured the account, \
+         or pass the keys with `--elgamal-keypair` and `--aes-key` if they were not derived \
+         from a signer. Accounts configured with spl-token-cli 5.6.0 or earlier use an older \
+         key derivation that this version does not support.",
         signer.pubkey(),
         expected_elgamal_pubkey,
     )
     .into())
 }
 
-/// Decrypts the pending and available balances of a confidential transfer
-/// account using keys derived from the default signer
+fn validate_confidential_keypair_matches(
+    elgamal_keypair: &ElGamalKeypair,
+    expected_elgamal_pubkey: &PodElGamalPubkey,
+) -> Result<(), Error> {
+    if PodElGamalPubkey::from(*elgamal_keypair.pubkey()) == *expected_elgamal_pubkey {
+        return Ok(());
+    }
+    Err(format!(
+        "The ElGamal keypair does not match the encryption key {} found on-chain",
+        expected_elgamal_pubkey
+    )
+    .into())
+}
+
+/// Checks custom keys against the encryption key stored on-chain, or derives
+/// the keys from `signer` if no key files were passed.
+fn confidential_keys_matching(
+    custom_keys: Option<(ElGamalKeypair, AeKey)>,
+    signer: &dyn Signer,
+    expected_elgamal_pubkey: &PodElGamalPubkey,
+) -> Result<(ElGamalKeypair, AeKey), Error> {
+    match custom_keys {
+        Some(keys) => {
+            validate_confidential_keypair_matches(&keys.0, expected_elgamal_pubkey)?;
+            Ok(keys)
+        }
+        None => derive_confidential_keys_matching(signer, expected_elgamal_pubkey),
+    }
+}
+
+/// Decrypts the pending and available balances using custom key files or keys
+/// derived from the default signer.
 fn decrypt_confidential_balances(
     config: &Config<'_>,
     account_data: &[u8],
     token_amount_to_ui_amount: impl Fn(u64) -> UiTokenAmount,
+    custom_keys: Option<&(ElGamalKeypair, AeKey)>,
 ) -> Result<CliDecryptedConfidentialBalances, Error> {
     let state = StateWithExtensionsOwned::<Account>::unpack(account_data.to_vec())?;
     let extension = state
         .get_extension::<ConfidentialTransferAccount>()
         .map_err(|_| "Account is not configured for confidential transfers")?;
 
-    let signer = config.default_signer()?;
-    let (elgamal_keypair, aes_key) =
-        derive_confidential_keys_matching(&*signer, &extension.elgamal_pubkey)?;
+    let derived_keys;
+    let (elgamal_keypair, aes_key) = if let Some(keys) = custom_keys {
+        validate_confidential_keypair_matches(&keys.0, &extension.elgamal_pubkey)?;
+        keys
+    } else {
+        let signer = config.default_signer()?;
+        derived_keys = derive_confidential_keys_matching(&*signer, &extension.elgamal_pubkey)?;
+        &derived_keys
+    };
 
     let account_info = ApplyPendingBalanceAccountInfo::new(extension);
     let pending_balance = account_info
         .get_pending_balance(elgamal_keypair.secret())
         .map_err(|err| format!("Failed to decrypt pending balance: {err}"))?;
-    let available_balance = decrypt_available_balance(extension, &elgamal_keypair, &aes_key)?;
+    let available_balance = decrypt_available_balance(extension, elgamal_keypair, aes_key)?;
 
     Ok(CliDecryptedConfidentialBalances {
         pending_balance: token_amount_to_ui_amount(pending_balance),
@@ -3435,7 +3616,12 @@ fn decrypt_available_balance(
     } else {
         ApplyPendingBalanceAccountInfo::new(extension)
             .get_available_balance(aes_key)
-            .map_err(|err| format!("Failed to decrypt available balance: {err}"))?
+            .map_err(|err| {
+                format!(
+                    "Failed to decrypt available balance: {err}. Check that the AES key matches the one used to \
+                     encrypt the balance."
+                )
+            })?
     };
 
     // ApplyPendingBalance can leave the AES cache stale when credits race with
@@ -3461,34 +3647,50 @@ fn decrypt_available_balance(
 }
 
 /// Decrypts the confidential supply of a confidential mint-burn mint using
-/// keys derived from the default signer
+/// custom key files or keys derived from the default signer.
 fn decrypt_confidential_supply(
     config: &Config<'_>,
     mint_data: &[u8],
     token_amount_to_ui_amount: impl Fn(u64) -> UiTokenAmount,
+    custom_keys: Option<&(ElGamalKeypair, AeKey)>,
 ) -> Result<UiTokenAmount, Error> {
     let state = StateWithExtensionsOwned::<Mint>::unpack(mint_data.to_vec())?;
     let extension = state
         .get_extension::<ConfidentialMintBurn>()
         .map_err(|_| "Mint is not configured for confidential mint and burn")?;
 
-    let signer = config.default_signer()?;
-    let (elgamal_keypair, aes_key) =
-        derive_confidential_keys_matching(&*signer, &extension.supply_elgamal_pubkey)?;
+    let derived_keys;
+    let (elgamal_keypair, aes_key) = if let Some(keys) = custom_keys {
+        validate_confidential_keypair_matches(&keys.0, &extension.supply_elgamal_pubkey)?;
+        keys
+    } else {
+        let signer = config.default_signer()?;
+        derived_keys =
+            derive_confidential_keys_matching(&*signer, &extension.supply_elgamal_pubkey)?;
+        &derived_keys
+    };
 
     let supply = SupplyAccountInfo::new(extension)
-        .decrypted_current_supply(&aes_key, &elgamal_keypair)
+        .decrypted_current_supply(aes_key, elgamal_keypair)
         .map_err(|err| {
-            format!("Failed to decrypt confidential supply: {err}. The decryptable supply may be out of sync \
-             with the confidential supply by 2^32 base units or more (for example after \
-             large burns were applied). Use `update-decryptable-supply` to update the \
-             decryptable supply first.")
+            format!(
+                "Failed to decrypt confidential supply: {err}. If custom key files were provided, \
+                 check that the AES key matches the one used to encrypt the supply. The decryptable \
+                 supply may also be out of sync with the confidential supply by 2^32 base units or \
+                 more (for example after large burns were applied). Use `update-decryptable-supply` \
+                 to update the decryptable supply first."
+            )
         })?;
 
     Ok(token_amount_to_ui_amount(supply))
 }
 
-async fn command_display(config: &Config<'_>, address: Pubkey, decrypt: bool) -> CommandResult {
+async fn command_display(
+    config: &Config<'_>,
+    address: Pubkey,
+    decrypt: bool,
+    custom_keys: Option<&(ElGamalKeypair, AeKey)>,
+) -> CommandResult {
     let account_data = config.get_account_checked(&address).await?;
 
     let (additional_data, has_permanent_delegate) =
@@ -3530,6 +3732,7 @@ async fn command_display(config: &Config<'_>, address: Pubkey, decrypt: bool) ->
                     config,
                     &account_data.data,
                     |amount| token_amount_to_ui_amount_v3(amount, additional_data),
+                    custom_keys,
                 )?)
             } else {
                 None
@@ -3554,6 +3757,7 @@ async fn command_display(config: &Config<'_>, address: Pubkey, decrypt: bool) ->
                     config,
                     &account_data.data,
                     |amount| token_amount_to_ui_amount_v3(amount, &additional_data),
+                    custom_keys,
                 )?)
             } else {
                 None
@@ -4141,12 +4345,13 @@ async fn command_withdraw_withheld_tokens(
 async fn command_withdraw_withheld_confidential_tokens(
     config: &Config<'_>,
     destination_token_account: Pubkey,
-    destination_owner: Pubkey,
+    destination_owner: Option<Pubkey>,
     mut source_token_accounts: Vec<Pubkey>,
     authority: Pubkey,
     include_mint: bool,
     withdraw_withheld_elgamal_keypair: &ElGamalKeypair,
     destination_aes_key: &AeKey,
+    known_amount: Option<Amount>,
     bulk_signers: BulkSigners,
 ) -> CommandResult {
     let destination_account = config
@@ -4159,12 +4364,15 @@ async fn command_withdraw_withheld_confidential_tokens(
             destination_token_account
         )
     })?;
-    if destination_state.base.owner != destination_owner {
-        return Err(format!(
-            "Destination token account {} is owned by {}, but provided owner is {}",
-            destination_token_account, destination_state.base.owner, destination_owner,
-        )
-        .into());
+    // The owner only matters when the AES key is derived from it.
+    if let Some(destination_owner) = destination_owner {
+        if destination_state.base.owner != destination_owner {
+            return Err(format!(
+                "Destination token account {} is owned by {}, but provided owner is {}",
+                destination_token_account, destination_state.base.owner, destination_owner,
+            )
+            .into());
+        }
     }
     let mint_address = destination_state.base.mint;
     if source_token_accounts.contains(&mint_address) {
@@ -4176,6 +4384,8 @@ async fn command_withdraw_withheld_confidential_tokens(
     }
     let token = token_client_from_config(config, &mint_address, None)?;
     let mint_state = token.get_mint_info().await?;
+    let known_amount = known_amount
+        .map(|amount| amount_to_raw_amount(amount, mint_state.base.decimals, None, "AMOUNT"));
     let transfer_fee_config = mint_state.get_extension::<TransferFeeConfig>()?;
     let confidential_transfer_fee_config =
         mint_state.get_extension::<ConfidentialTransferFeeConfig>()?;
@@ -4195,9 +4405,21 @@ async fn command_withdraw_withheld_confidential_tokens(
     // A source must only contribute once to the aggregate withheld ciphertext.
     source_token_accounts.sort_unstable();
     source_token_accounts.dedup();
-    let source_refs = source_token_accounts.iter().collect::<Vec<_>>();
     // Leave room for the inline equality proof and a separate fee payer.
     const MAX_WITHDRAWAL_ACCOUNTS: usize = 8;
+    if known_amount.is_some() && include_mint && !source_token_accounts.is_empty() {
+        return Err(
+            "A known amount requires either --include-mint or source accounts, not both".into(),
+        );
+    }
+    if known_amount.is_some() && source_token_accounts.len() > MAX_WITHDRAWAL_ACCOUNTS {
+        return Err(format!(
+            "A known amount can be supplied for at most {} source accounts",
+            MAX_WITHDRAWAL_ACCOUNTS
+        )
+        .into());
+    }
+    let source_refs = source_token_accounts.iter().collect::<Vec<_>>();
     let mint_sources = [&mint_address];
     let withdrawals = include_mint
         .then_some(mint_sources.as_slice())
@@ -4223,6 +4445,15 @@ async fn command_withdraw_withheld_confidential_tokens(
             }
             aggregate
         };
+        if let Some(amount) = known_amount {
+            let secret = withdraw_withheld_elgamal_keypair.secret();
+            let expected = withdraw_withheld_elgamal_keypair.pubkey().encrypt(amount);
+            if secret.decrypt(&withheld_amount).target != secret.decrypt(&expected).target {
+                return Err(
+                    "The supplied --amount does not match the withheld confidential fees".into(),
+                );
+            }
+        }
         // An all-zero ciphertext has nothing to withdraw and cannot be used in
         // a ciphertext equality proof.
         if withheld_amount == elgamal::ElGamalCiphertext::default() {
@@ -4236,16 +4467,22 @@ async fn command_withdraw_withheld_confidential_tokens(
         let available_balance = destination_aes_key
             .decrypt(&destination.decryptable_available_balance.try_into()?)
             .ok_or("Could not decrypt the recipient's available balance")?;
-        let withheld_balance = withheld_amount
-            .decrypt_u32(withdraw_withheld_elgamal_keypair.secret())
-            .ok_or("Could not decrypt the withheld confidential fees")?;
+        let withheld_balance = match known_amount {
+            Some(amount) => amount,
+            None => withheld_amount
+                .decrypt_u32(withdraw_withheld_elgamal_keypair.secret())
+                .ok_or("Could not decrypt the withheld confidential fees")?,
+        };
         let new_available_balance = available_balance
             .checked_add(withheld_balance)
             .ok_or("Confidential available balance overflow")?;
         let new_decryptable_available_balance =
             destination_aes_key.encrypt(new_available_balance).into();
         let destination_elgamal_pubkey = destination.elgamal_pubkey.try_into()?;
-        let withheld_tokens_info = WithheldTokensInfo::new(&withheld_amount.into());
+        let mut withheld_tokens_info = WithheldTokensInfo::new(&withheld_amount.into());
+        if let Some(amount) = known_amount {
+            withheld_tokens_info = withheld_tokens_info.with_known_amount(amount);
+        }
 
         let res = if withdraw_from_mint {
             token
@@ -4300,6 +4537,17 @@ async fn command_harvest_withheld_confidential_tokens(
     let source_refs = source_token_accounts.iter().collect::<Vec<_>>();
     // Batch sources to keep each transaction within the packet size limit.
     const MAX_HARVEST_ACCOUNTS: usize = 25;
+    // Reserve room for a separate nonce authority and both compute budget instructions.
+    let max_accounts = if config.nonce_account.is_some() {
+        23
+    } else {
+        MAX_HARVEST_ACCOUNTS
+    };
+    if (config.sign_only || config.nonce_account.is_some()) && source_refs.len() > max_accounts {
+        return Err(format!(
+            "Confidential harvesting supports at most {max_accounts} distinct source accounts for this invocation; split sources across separate invocations"
+        ).into());
+    }
     let mut results = vec![];
     for sources in source_refs.chunks(MAX_HARVEST_ACCOUNTS) {
         let res = token
@@ -4400,9 +4648,10 @@ async fn command_update_confidential_transfer_settings(
             .into());
         }
     } else {
-        let new_auto_approve = auto_approve.expect("The approve policy must be provided");
+        let new_auto_approve =
+            auto_approve.expect("clap requires --approve-policy with --sign-only");
         let new_auditor_pubkey = auditor_pubkey
-            .expect("The auditor encryption pubkey must be provided")
+            .expect("clap requires --auditor-pubkey with --sign-only")
             .into();
 
         (new_auto_approve, new_auditor_pubkey)
@@ -4556,8 +4805,9 @@ async fn command_approve_confidential_transfer_account(
     account: Pubkey,
     authority: Pubkey,
     bulk_signers: BulkSigners,
+    mint_address: Option<Pubkey>,
 ) -> CommandResult {
-    let mint_address = config.check_account(&account, None).await?;
+    let mint_address = config.check_account(&account, mint_address).await?;
     let token = token_client_from_config(config, &mint_address, None)?;
 
     println_display(
@@ -4584,13 +4834,19 @@ async fn command_empty_confidential_transfer_account(
     config: &Config<'_>,
     account: Pubkey,
     owner: Pubkey,
-    elgamal_keypair: &ElGamalKeypair,
+    custom_keys: Option<(ElGamalKeypair, AeKey)>,
+    owner_signer: Arc<dyn Signer>,
     bulk_signers: BulkSigners,
 ) -> CommandResult {
     let account_data = config.get_account_checked(&account).await?;
     let account_state = StateWithExtensionsOwned::<Account>::unpack(account_data.data)?;
     let token = token_client_from_config(config, &account_state.base.mint, None)?;
     let extension_state = account_state.get_extension::<ConfidentialTransferAccount>()?;
+    let (elgamal_keypair, _) = confidential_keys_matching(
+        custom_keys,
+        owner_signer.as_ref(),
+        &extension_state.elgamal_pubkey,
+    )?;
     let account_info = EmptyAccountAccountInfo::new(extension_state);
 
     println_display(
@@ -4604,7 +4860,7 @@ async fn command_empty_confidential_transfer_account(
             &owner,
             None,
             Some(account_info),
-            elgamal_keypair,
+            &elgamal_keypair,
             &bulk_signers,
         )
         .await?;
@@ -4629,10 +4885,6 @@ async fn command_enable_disable_confidential_transfers(
     allow_confidential_credits: Option<bool>,
     allow_non_confidential_credits: Option<bool>,
 ) -> CommandResult {
-    if config.sign_only {
-        panic!("Sign-only is not yet supported.");
-    }
-
     let token_account_address = if let Some(account) = maybe_account {
         account
     } else {
@@ -4642,37 +4894,62 @@ async fn command_enable_disable_confidential_transfers(
         token.get_associated_token_address(&owner)
     };
 
-    let account = config.get_account_checked(&token_account_address).await?;
+    let token = if config.sign_only {
+        // default is safe here because the credit instructions don't use it
+        token_client_from_config(config, &Pubkey::default(), None)?
+    } else {
+        let account = config.get_account_checked(&token_account_address).await?;
 
-    let state_with_extension = StateWithExtensionsOwned::<Account>::unpack(account.data)?;
-    let token = token_client_from_config(config, &state_with_extension.base.mint, None)?;
+        let state_with_extension = StateWithExtensionsOwned::<Account>::unpack(account.data)?;
+        let token = token_client_from_config(config, &state_with_extension.base.mint, None)?;
 
-    let existing_extensions: Vec<ExtensionType> = state_with_extension.get_extension_types()?;
-    if !existing_extensions.contains(&ExtensionType::ConfidentialTransferAccount) {
-        panic!(
-            "Confidential transfer is not yet configured for this account. \
-        Use `configure-confidential-transfer-account` command instead."
-        );
-    }
-
-    let res = if let Some(allow_confidential_credits) = allow_confidential_credits {
-        let extension_state = state_with_extension
-            .get_extension::<ConfidentialTransferAccount>()?
-            .allow_confidential_credits
-            .into();
-
-        if extension_state == allow_confidential_credits {
-            return Ok(format!(
-                "Confidential transfers are already {}",
-                if extension_state {
-                    "enabled"
-                } else {
-                    "disabled"
-                }
-            ));
+        let existing_extensions: Vec<ExtensionType> = state_with_extension.get_extension_types()?;
+        if !existing_extensions.contains(&ExtensionType::ConfidentialTransferAccount) {
+            panic!(
+                "Confidential transfer is not yet configured for this account. \
+            Use `configure-confidential-transfer-account` command instead."
+            );
         }
 
-        if allow_confidential_credits {
+        if let Some(allow_confidential_credits) = allow_confidential_credits {
+            let extension_state = state_with_extension
+                .get_extension::<ConfidentialTransferAccount>()?
+                .allow_confidential_credits
+                .into();
+
+            if extension_state == allow_confidential_credits {
+                return Ok(format!(
+                    "Confidential transfers are already {}",
+                    if extension_state {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    }
+                ));
+            }
+        } else if let Some(allow_non_confidential_credits) = allow_non_confidential_credits {
+            let extension_state = state_with_extension
+                .get_extension::<ConfidentialTransferAccount>()?
+                .allow_non_confidential_credits
+                .into();
+
+            if extension_state == allow_non_confidential_credits {
+                return Ok(format!(
+                    "Non-confidential transfers are already {}",
+                    if extension_state {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    }
+                ));
+            }
+        }
+
+        token
+    };
+
+    let res = match (allow_confidential_credits, allow_non_confidential_credits) {
+        (Some(true), _) => {
             token
                 .confidential_transfer_enable_confidential_credits(
                     &token_account_address,
@@ -4680,7 +4957,8 @@ async fn command_enable_disable_confidential_transfers(
                     &bulk_signers,
                 )
                 .await
-        } else {
+        }
+        (Some(false), _) => {
             token
                 .confidential_transfer_disable_confidential_credits(
                     &token_account_address,
@@ -4689,26 +4967,7 @@ async fn command_enable_disable_confidential_transfers(
                 )
                 .await
         }
-    } else {
-        let allow_non_confidential_credits =
-            allow_non_confidential_credits.expect("Nothing to be done");
-        let extension_state = state_with_extension
-            .get_extension::<ConfidentialTransferAccount>()?
-            .allow_non_confidential_credits
-            .into();
-
-        if extension_state == allow_non_confidential_credits {
-            return Ok(format!(
-                "Non-confidential transfers are already {}",
-                if extension_state {
-                    "enabled"
-                } else {
-                    "disabled"
-                }
-            ));
-        }
-
-        if allow_non_confidential_credits {
+        (_, Some(true)) => {
             token
                 .confidential_transfer_enable_non_confidential_credits(
                     &token_account_address,
@@ -4716,7 +4975,8 @@ async fn command_enable_disable_confidential_transfers(
                     &bulk_signers,
                 )
                 .await
-        } else {
+        }
+        (_, Some(false)) => {
             token
                 .confidential_transfer_disable_non_confidential_credits(
                     &token_account_address,
@@ -4725,6 +4985,7 @@ async fn command_enable_disable_confidential_transfers(
                 )
                 .await
         }
+        _ => return Err("No credit setting provided".into()),
     }?;
 
     let tx_return = finish_tx(config, &res, false).await?;
@@ -4753,11 +5014,34 @@ async fn command_deposit_withdraw_confidential_tokens(
     ui_amount: Amount,
     mint_decimals: Option<u8>,
     instruction_type: ConfidentialInstructionType,
-    elgamal_keypair: Option<&ElGamalKeypair>,
-    aes_key: Option<&AeKey>,
+    custom_keys: Option<(ElGamalKeypair, AeKey)>,
+    owner_signer: Arc<dyn Signer>,
 ) -> CommandResult {
     if config.sign_only {
-        panic!("Sign-only is not yet supported.");
+        if instruction_type == ConfidentialInstructionType::Withdraw {
+            unreachable!("clap rejects --sign-only for withdrawals");
+        }
+        let decimals = mint_decimals.expect("clap requires --mint-decimals with --sign-only");
+        let amount = match ui_amount {
+            Amount::Raw(amount) => amount,
+            Amount::Decimal(amount) => spl_token_2022::ui_amount_to_amount(amount, decimals),
+            Amount::All => {
+                return Err("ALL is unsupported offline; provide an explicit amount".into())
+            }
+        };
+        let token = token_client_from_config(config, &token_pubkey, Some(decimals))?;
+        let account = maybe_account.unwrap_or_else(|| token.get_associated_token_address(&owner));
+        println_display(
+            config,
+            format!(
+                "Depositing {} confidential tokens",
+                spl_token_2022::amount_to_ui_amount(amount, decimals),
+            ),
+        );
+        let response = token
+            .confidential_transfer_deposit(&account, &owner, amount, decimals, &bulk_signers)
+            .await?;
+        return format_transaction_return(config, finish_tx(config, &response, false).await?);
     }
 
     // check if mint decimals provided is consistent
@@ -4847,9 +5131,9 @@ async fn command_deposit_withdraw_confidential_tokens(
         }
     }
 
-    let res = match instruction_type {
+    match instruction_type {
         ConfidentialInstructionType::Deposit => {
-            token
+            let res = token
                 .confidential_transfer_deposit(
                     &token_account_address,
                     &owner,
@@ -4857,14 +5141,17 @@ async fn command_deposit_withdraw_confidential_tokens(
                     decimals,
                     &bulk_signers,
                 )
-                .await?
+                .await?;
+            format_transaction_return(config, finish_tx(config, &res, false).await?)
         }
         ConfidentialInstructionType::Withdraw => {
-            let elgamal_keypair = elgamal_keypair.expect("ElGamal keypair must be provided");
-            let aes_key = aes_key.expect("AES key must be provided");
-
             let extension_state =
                 state_with_extension.get_extension::<ConfidentialTransferAccount>()?;
+            let (elgamal_keypair, aes_key) = confidential_keys_matching(
+                custom_keys,
+                owner_signer.as_ref(),
+                &extension_state.elgamal_pubkey,
+            )?;
             let withdraw_account_info = WithdrawAccountInfo::new(extension_state);
 
             let context_state_authority = config.fee_payer()?;
@@ -4876,7 +5163,7 @@ async fn command_deposit_withdraw_confidential_tokens(
             let WithdrawProofData {
                 equality_proof_data,
                 range_proof_data,
-            } = withdraw_account_info.generate_proof_data(amount, elgamal_keypair, aes_key)?;
+            } = withdraw_account_info.generate_proof_data(amount, &elgamal_keypair, &aes_key)?;
 
             // set up context state accounts
             let context_state_authority_pubkey = context_state_authority.pubkey();
@@ -4887,7 +5174,7 @@ async fn command_deposit_withdraw_confidential_tokens(
             let range_proof_record_account = Keypair::new();
             let range_proof_record_pubkey = range_proof_record_account.pubkey();
 
-            let _ = try_join!(
+            let (equality_proof_response, range_proof_responses) = try_join!(
                 token.confidential_transfer_create_context_state_account(
                     &equality_proof_context_state_pubkey,
                     &context_state_authority_pubkey,
@@ -4895,7 +5182,7 @@ async fn command_deposit_withdraw_confidential_tokens(
                     create_equality_proof_signer
                 ),
                 async {
-                    token
+                    let record_responses = token
                         .confidential_transfer_create_record_account(
                             &range_proof_record_pubkey,
                             &context_state_authority_pubkey,
@@ -4905,7 +5192,7 @@ async fn command_deposit_withdraw_confidential_tokens(
                         )
                         .await?;
 
-                    token.confidential_transfer_create_context_state_account_from_record::<
+                    let context_response = token.confidential_transfer_create_context_state_account_from_record::<
                         _,
                         BatchedRangeProofU64Data,
                         BatchedRangeProofContext,
@@ -4915,9 +5202,24 @@ async fn command_deposit_withdraw_confidential_tokens(
                         &range_proof_record_pubkey,
                         create_range_proof_signer,
                     )
-                    .await
+                    .await?;
+
+                    Ok::<_, TokenError>((record_responses, context_response))
                 }
             )?;
+            let mut tx_responses = vec![labeled_tx_response(
+                "create equality proof context",
+                equality_proof_response,
+            )];
+            push_labeled_tx_responses(
+                &mut tx_responses,
+                "create range proof record",
+                range_proof_responses.0,
+            );
+            tx_responses.push(labeled_tx_response(
+                "create range proof context",
+                range_proof_responses.1,
+            ));
 
             // do the withdrawal
             let withdraw_result = token
@@ -4929,15 +5231,19 @@ async fn command_deposit_withdraw_confidential_tokens(
                     amount,
                     decimals,
                     Some(withdraw_account_info),
-                    elgamal_keypair,
-                    aes_key,
+                    &elgamal_keypair,
+                    &aes_key,
                     &bulk_signers,
                 )
-                .await?;
+                .await;
 
             // close context state account
             let close_context_state_signer = &[&context_state_authority];
-            let _ = try_join!(
+            let (
+                close_equality_proof_response,
+                close_range_proof_response,
+                close_range_proof_record_response,
+            ) = try_join!(
                 token.confidential_transfer_close_context_state_account(
                     &equality_proof_context_state_pubkey,
                     &token_account_address,
@@ -4958,19 +5264,26 @@ async fn command_deposit_withdraw_confidential_tokens(
                 )
             )?;
 
-            withdraw_result
-        }
-    };
+            let withdraw_response = withdraw_result?;
+            tx_responses.push(labeled_tx_response(
+                "confidential withdraw",
+                withdraw_response,
+            ));
+            tx_responses.extend([
+                labeled_tx_response(
+                    "close equality proof context",
+                    close_equality_proof_response,
+                ),
+                labeled_tx_response("close range proof context", close_range_proof_response),
+                labeled_tx_response(
+                    "close range proof record",
+                    close_range_proof_record_response,
+                ),
+            ]);
 
-    let tx_return = finish_tx(config, &res, false).await?;
-    Ok(match tx_return {
-        TransactionReturnData::CliSignature(signature) => {
-            config.output_format.formatted_string(&signature)
+            finish_labeled_txs(config, tx_responses, false).await
         }
-        TransactionReturnData::CliSignOnlyData(sign_only_data) => {
-            config.output_format.formatted_string(&sign_only_data)
-        }
-    })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4980,8 +5293,8 @@ async fn command_apply_pending_balance(
     owner: Pubkey,
     maybe_account: Option<Pubkey>,
     bulk_signers: BulkSigners,
-    elgamal_keypair: &ElGamalKeypair,
-    aes_key: &AeKey,
+    custom_keys: Option<(ElGamalKeypair, AeKey)>,
+    owner_signer: Arc<dyn Signer>,
 ) -> CommandResult {
     if config.sign_only {
         panic!("Sign-only is not yet supported.");
@@ -5004,6 +5317,11 @@ async fn command_apply_pending_balance(
 
     let mut extension_state =
         *state_with_extension.get_extension::<ConfidentialTransferAccount>()?;
+    let (elgamal_keypair, aes_key) = confidential_keys_matching(
+        custom_keys,
+        owner_signer.as_ref(),
+        &extension_state.elgamal_pubkey,
+    )?;
     // Registry configuration cannot initialize the balance without the owner's AES key.
     if extension_state.decryptable_available_balance == PodAeCiphertext::default()
         && extension_state.available_balance == PodElGamalCiphertext::default()
@@ -5018,7 +5336,7 @@ async fn command_apply_pending_balance(
             &owner,
             Some(account_info),
             elgamal_keypair.secret(),
-            aes_key,
+            &aes_key,
             &bulk_signers,
         )
         .await?;
@@ -5078,6 +5396,88 @@ async fn command_update_decryptable_supply(
         .confidential_transfer_update_decrypt_supply(
             &mint_authority,
             &new_decryptable_supply,
+            &bulk_signers,
+        )
+        .await?;
+
+    let tx_return = finish_tx(config, &res, false).await?;
+    Ok(match tx_return {
+        TransactionReturnData::CliSignature(signature) => {
+            config.output_format.formatted_string(&signature)
+        }
+        TransactionReturnData::CliSignOnlyData(sign_only_data) => {
+            config.output_format.formatted_string(&sign_only_data)
+        }
+    })
+}
+
+async fn command_rotate_supply_elgamal_pubkey(
+    config: &Config<'_>,
+    token_pubkey: Pubkey,
+    mint_authority: Pubkey,
+    new_supply_elgamal_pubkey: elgamal::ElGamalPubkey,
+    supply_keys: Option<(ElGamalKeypair, AeKey)>,
+    bulk_signers: BulkSigners,
+) -> CommandResult {
+    let mint_account = config.get_account_checked(&token_pubkey).await?;
+    let mint_state = StateWithExtensionsOwned::<Mint>::unpack(mint_account.data)
+        .map_err(|_| format!("Could not deserialize token mint {token_pubkey}"))?;
+    let extension = mint_state
+        .get_extension::<ConfidentialMintBurn>()
+        .map_err(|_| format!("Mint {token_pubkey} does not have confidential mint/burn enabled"))?;
+    let supply_account_info = SupplyAccountInfo::new(extension);
+
+    if extension.pending_burn != PodElGamalCiphertext::default() {
+        return Err(
+            "The mint has a pending burn. Run `apply-pending-burn` before rotating the supply key."
+                .into(),
+        );
+    }
+    if extension.confidential_supply == PodElGamalCiphertext::default() {
+        return Err(
+            "The mint has no confidential supply ciphertext yet. Mint at least once before rotating the supply key."
+                .into(),
+        );
+    }
+
+    let derived_keys;
+    let (current_elgamal_keypair, current_aes_key) = if let Some(keys) = &supply_keys {
+        validate_confidential_keypair_matches(&keys.0, &extension.supply_elgamal_pubkey)?;
+        keys
+    } else {
+        let signer = config.default_signer()?;
+        derived_keys =
+            derive_confidential_keys_matching(&*signer, &extension.supply_elgamal_pubkey)?;
+        &derived_keys
+    };
+    if supply_account_info.supply_elgamal_pubkey
+        == PodElGamalPubkey::from(new_supply_elgamal_pubkey)
+    {
+        return Err("The new supply ElGamal pubkey is the same as the current one".into());
+    }
+    // Fail early with a clear message if the AES key cannot open the decryptable supply.
+    supply_account_info
+        .decrypted_current_supply(current_aes_key, current_elgamal_keypair)
+        .map_err(|_| "Failed to decrypt the current supply with the given supply keys")?;
+
+    println_display(
+        config,
+        format!(
+            "Rotating supply ElGamal pubkey\n  Token: {}\n  New supply ElGamal pubkey: {}",
+            token_pubkey,
+            PodElGamalPubkey::from(new_supply_elgamal_pubkey),
+        ),
+    );
+
+    let token = token_client_from_config(config, &token_pubkey, None)?;
+    let res = token
+        .confidential_transfer_rotate_supply_elgamal_pubkey(
+            &mint_authority,
+            current_elgamal_keypair,
+            &new_supply_elgamal_pubkey,
+            current_aes_key,
+            None,
+            Some(supply_account_info),
             &bulk_signers,
         )
         .await?;
@@ -5219,8 +5619,8 @@ async fn command_pause_resume(
 }
 
 struct ConfidentialTransferArgs {
-    sender_elgamal_keypair: ElGamalKeypair,
-    sender_aes_key: AeKey,
+    sender_keys: Option<(ElGamalKeypair, AeKey)>,
+    sender_signer: Arc<dyn Signer>,
     recipient_elgamal_pubkey: Option<PodElGamalPubkey>,
     auditor_elgamal_pubkey: Option<PodElGamalPubkey>,
 }
@@ -5232,10 +5632,13 @@ pub async fn process_command(
     wallet_manager: Option<Rc<RemoteWalletManager>>,
     bulk_signers: Vec<Arc<dyn Signer>>,
 ) -> CommandResult {
+    // Mint and burn are only confidential on some mints, so they set up
+    // reporting after fetching the mint.
     let report_transactions = !config.sign_only
         && (matches!(
             sub_command,
             CommandName::ConfigureConfidentialTransferAccount
+                | CommandName::WithdrawConfidentialTokens
         ) || (matches!(sub_command, CommandName::Transfer)
             && sub_matches.is_present("confidential")));
     if !report_transactions {
@@ -5249,11 +5652,7 @@ pub async fn process_command(
         .await;
     }
 
-    let client = Arc::new(ReportingClient::new(config.program_client.clone()));
-    let config = Config {
-        program_client: client.clone(),
-        ..config.clone()
-    };
+    let (config, client) = reporting_config(config);
     process_command_inner(
         sub_command,
         sub_matches,
@@ -5262,11 +5661,24 @@ pub async fn process_command(
         bulk_signers,
     )
     .await
-    .inspect_err(|error| {
-        if let Some(report) = client.report(error) {
-            println!("{}", config.output_format.formatted_string(&report));
-        }
-    })
+    .inspect_err(|error| print_transaction_report(&config, &client, error))
+}
+
+/// Returns a config whose client records the transactions sent, so a failed
+/// confidential command can print their signatures.
+fn reporting_config<'a>(config: &Config<'a>) -> (Config<'a>, Arc<ReportingClient>) {
+    let client = Arc::new(ReportingClient::new(config.program_client.clone()));
+    let config = Config {
+        program_client: client.clone(),
+        ..config.clone()
+    };
+    (config, client)
+}
+
+fn print_transaction_report(config: &Config<'_>, client: &ReportingClient, error: &Error) {
+    if let Some(report) = client.report(error) {
+        println!("{}", config.output_format.formatted_string(&report));
+    }
 }
 
 async fn process_command_inner(
@@ -5276,26 +5688,40 @@ async fn process_command_inner(
     mut wallet_manager: Option<Rc<RemoteWalletManager>>,
     mut bulk_signers: Vec<Arc<dyn Signer>>,
 ) -> CommandResult {
+    if config.sign_only
+        && matches!(
+            sub_command,
+            CommandName::ApproveConfidentialTransferAccount
+                | CommandName::EnableConfidentialCredits
+                | CommandName::DisableConfidentialCredits
+                | CommandName::EnableNonConfidentialCredits
+                | CommandName::DisableNonConfidentialCredits
+                | CommandName::DepositConfidentialTokens
+                | CommandName::HarvestWithheldConfidentialTokens
+                | CommandName::EnableConfidentialFeeHarvesting
+                | CommandName::DisableConfidentialFeeHarvesting
+                | CommandName::UpdateConfidentialTransferSettings
+                | CommandName::ApplyPendingBurn
+        )
+        && config.program_id == spl_token_interface::id()
+    {
+        return Err("Offline confidential transactions require --program-2022 or the Token-2022 --program-id".into());
+    }
+
     match (sub_command, sub_matches) {
-        (CommandName::Bench, arg_matches) => {
-            bench_process_command(
-                arg_matches,
-                config,
-                std::mem::take(&mut bulk_signers),
-                &mut wallet_manager,
-            )
-            .await
-        }
         (CommandName::CreateToken, arg_matches) => {
             let decimals = *arg_matches.get_one::<u8>("decimals").unwrap();
             let mint_authority =
                 config.pubkey_or_default(arg_matches, "mint_authority", &mut wallet_manager)?;
             let memo = value_t!(arg_matches, "memo", String).ok();
-            let rate_bps = value_t!(arg_matches, "interest_rate", i16).ok();
-            let metadata_address = value_t!(arg_matches, "metadata_address", Pubkey).ok();
-            let group_address = value_t!(arg_matches, "group_address", Pubkey).ok();
-            let member_address = value_t!(arg_matches, "member_address", Pubkey).ok();
-            let ui_multiplier = value_t!(arg_matches, "ui_amount_multiplier", f64).ok();
+            let rate_bps = arg_matches.get_one::<i16>("interest_rate").copied();
+            let metadata_address =
+                pubkey_of_signer(arg_matches, "metadata_address", &mut wallet_manager).unwrap();
+            let group_address =
+                pubkey_of_signer(arg_matches, "group_address", &mut wallet_manager).unwrap();
+            let member_address =
+                pubkey_of_signer(arg_matches, "member_address", &mut wallet_manager).unwrap();
+            let ui_multiplier = arg_matches.get_one::<f64>("ui_amount_multiplier").copied();
 
             let transfer_fee = arg_matches.values_of("transfer_fee").map(|mut v| {
                 println_display(config,"transfer-fee has been deprecated and will be removed in a future release. Please specify --transfer-fee-basis-points and --transfer-fee-maximum-fee with a UI amount".to_string());
@@ -5622,19 +6048,11 @@ async fn process_command_inner(
                 config.signer_or_default(arg_matches, "owner", &mut wallet_manager);
 
             let confidential_transfer_args = if arg_matches.is_present("confidential") {
-                // Deriving ElGamal and AES key from signer. Custom ElGamal and AES keys will be
-                // supported in the future once upgrading to clap-v3.
-                //
-                // NOTE:: Seed bytes are hardcoded to be empty bytes for now. They will be
-                // updated once custom ElGamal and AES keys are supported.
-                let (sender_elgamal_keypair, sender_aes_key) =
-                    derive_confidential_keys(&*owner_signer, b"").unwrap();
-
                 // Sign-only mode is not yet supported for confidential transfers, so set
                 // recipient and auditor ElGamal public to `None` by default.
                 Some(ConfidentialTransferArgs {
-                    sender_elgamal_keypair,
-                    sender_aes_key,
+                    sender_keys: custom_confidential_keys_of(arg_matches)?,
+                    sender_signer: owner_signer.clone(),
                     recipient_elgamal_pubkey: None,
                     auditor_elgamal_pubkey: None,
                 })
@@ -5666,7 +6084,9 @@ async fn process_command_inner(
                     .collect::<Vec<_>>()
             });
 
-            command_transfer(
+            // Boxed so the large transfer future doesn't set the size of every
+            // command's future.
+            Box::pin(command_transfer(
                 config,
                 token,
                 amount,
@@ -5684,8 +6104,8 @@ async fn process_command_inner(
                 arg_matches.is_present("no_wait"),
                 arg_matches.is_present("allow_non_system_account_recipient"),
                 transfer_hook_accounts,
-                confidential_transfer_args.as_ref(),
-            )
+                confidential_transfer_args,
+            ))
             .await
         }
         (CommandName::Burn, arg_matches) => {
@@ -5704,6 +6124,7 @@ async fn process_command_inner(
                 push_signer_with_dedup(signer, &mut bulk_signers);
                 authority
             });
+            let owner_signer_for_keys = owner_signer.clone();
             if config.multisigner_pubkeys.is_empty() {
                 push_signer_with_dedup(owner_signer, &mut bulk_signers);
             }
@@ -5711,26 +6132,38 @@ async fn process_command_inner(
             let amount = *arg_matches.get_one::<Amount>("amount").unwrap();
             let mint_address =
                 pubkey_of_signer(arg_matches, MINT_ADDRESS_ARG.name, &mut wallet_manager).unwrap();
-            let mint_decimals = arg_matches
-                .get_one(MINT_DECIMALS_ARG.name)
-                .map(|v: &String| v.parse::<u8>().unwrap());
+            let mint_decimals = arg_matches.get_one::<u8>(MINT_DECIMALS_ARG.name).copied();
             let use_unchecked_instruction = arg_matches.is_present("use_unchecked_instruction");
             let memo = value_t!(arg_matches, "memo", String).ok();
             let confidential = arg_matches.is_present("confidential");
+            let account_keys = custom_confidential_keys_of(arg_matches)?;
+            let mint_address = config.check_account(&account, mint_address).await?;
+            let mint_info = config
+                .get_mint_info(&mint_address, mint_decimals, Some(confidential))
+                .await?;
+            let use_confidential = confidential || mint_info.has_confidential_mint_burn;
+            let reporting =
+                (use_confidential && !config.sign_only).then(|| reporting_config(config));
             command_burn(
-                config,
+                reporting.as_ref().map_or(config, |(config, _)| config),
                 account,
                 owner,
                 amount,
-                mint_address,
-                mint_decimals,
+                mint_info,
                 use_unchecked_instruction,
                 permissioned_burn_authority,
                 memo,
                 bulk_signers,
-                confidential,
+                use_confidential,
+                account_keys,
+                owner_signer_for_keys,
             )
             .await
+            .inspect_err(|error| {
+                if let Some((config, client)) = &reporting {
+                    print_transaction_report(config, client, error);
+                }
+            })
         }
         (CommandName::Mint, arg_matches) => {
             let (mint_authority_signer, mint_authority) =
@@ -5767,8 +6200,12 @@ async fn process_command_inner(
             config.check_account(&recipient, Some(token)).await?;
             let use_unchecked_instruction = arg_matches.is_present("use_unchecked_instruction");
             let memo = value_t!(arg_matches, "memo", String).ok();
+            let supply_keys = custom_confidential_keys_of(arg_matches)?;
+            let use_confidential = confidential || mint_info.has_confidential_mint_burn;
+            let reporting =
+                (use_confidential && !config.sign_only).then(|| reporting_config(config));
             command_mint(
-                config,
+                reporting.as_ref().map_or(config, |(config, _)| config),
                 token,
                 amount,
                 recipient,
@@ -5777,9 +6214,15 @@ async fn process_command_inner(
                 use_unchecked_instruction,
                 memo,
                 bulk_signers,
-                confidential,
+                use_confidential,
+                supply_keys,
             )
             .await
+            .inspect_err(|error| {
+                if let Some((config, client)) = &reporting {
+                    print_transaction_report(config, client, error);
+                }
+            })
         }
         (CommandName::Freeze, arg_matches) => {
             let (freeze_authority_signer, freeze_authority) =
@@ -5897,9 +6340,7 @@ async fn process_command_inner(
                 .unwrap();
             let mint_address =
                 pubkey_of_signer(arg_matches, MINT_ADDRESS_ARG.name, &mut wallet_manager).unwrap();
-            let mint_decimals = arg_matches
-                .get_one(MINT_DECIMALS_ARG.name)
-                .map(|v: &String| v.parse::<u8>().unwrap());
+            let mint_decimals = arg_matches.get_one::<u8>(MINT_DECIMALS_ARG.name).copied();
             let use_unchecked_instruction = arg_matches.is_present("use_unchecked_instruction");
             command_approve(
                 config,
@@ -5975,13 +6416,21 @@ async fn process_command_inner(
             let address = config
                 .associated_token_address_or_override(arg_matches, "address", &mut wallet_manager)
                 .await?;
-            command_balance(config, address, decrypt).await
+            let custom_keys = custom_confidential_keys_of(arg_matches)?;
+            command_balance(config, address, decrypt, custom_keys.as_ref()).await
         }
         (CommandName::Supply, arg_matches) => {
             let token = pubkey_of_signer(arg_matches, "token", &mut wallet_manager)
                 .unwrap()
                 .unwrap();
-            command_supply(config, token, arg_matches.is_present("decrypt")).await
+            let custom_keys = custom_confidential_keys_of(arg_matches)?;
+            command_supply(
+                config,
+                token,
+                arg_matches.is_present("decrypt"),
+                custom_keys.as_ref(),
+            )
+            .await
         }
         (CommandName::Accounts, arg_matches) => {
             let token = pubkey_of_signer(arg_matches, "token", &mut wallet_manager).unwrap();
@@ -6012,20 +6461,21 @@ async fn process_command_inner(
             let address = config
                 .associated_token_address_or_override(arg_matches, "address", &mut wallet_manager)
                 .await?;
-            command_display(config, address, false).await
+            command_display(config, address, false, None).await
         }
         (CommandName::MultisigInfo, arg_matches) => {
             let address = pubkey_of_signer(arg_matches, "address", &mut wallet_manager)
                 .unwrap()
                 .unwrap();
-            command_display(config, address, false).await
+            command_display(config, address, false, None).await
         }
         (CommandName::Display, arg_matches) => {
             let address = pubkey_of_signer(arg_matches, "address", &mut wallet_manager)
                 .unwrap()
                 .unwrap();
             let decrypt = arg_matches.is_present("decrypt");
-            command_display(config, address, decrypt).await
+            let custom_keys = custom_confidential_keys_of(arg_matches)?;
+            command_display(config, address, decrypt, custom_keys.as_ref()).await
         }
         (CommandName::Gc, arg_matches) => {
             match config.output_format {
@@ -6147,7 +6597,8 @@ async fn process_command_inner(
             if config.multisigner_pubkeys.is_empty() {
                 push_signer_with_dedup(authority_signer, &mut bulk_signers);
             }
-            let metadata_address = value_t!(arg_matches, "metadata_address", Pubkey).ok();
+            let metadata_address =
+                pubkey_of_signer(arg_matches, "metadata_address", &mut wallet_manager).unwrap();
 
             command_update_pointer_address(
                 config,
@@ -6170,7 +6621,8 @@ async fn process_command_inner(
             if config.multisigner_pubkeys.is_empty() {
                 push_signer_with_dedup(authority_signer, &mut bulk_signers);
             }
-            let group_address = value_t!(arg_matches, "group_address", Pubkey).ok();
+            let group_address =
+                pubkey_of_signer(arg_matches, "group_address", &mut wallet_manager).unwrap();
 
             command_update_pointer_address(
                 config,
@@ -6193,7 +6645,8 @@ async fn process_command_inner(
             if config.multisigner_pubkeys.is_empty() {
                 push_signer_with_dedup(authority_signer, &mut bulk_signers);
             }
-            let member_address = value_t!(arg_matches, "member_address", Pubkey).ok();
+            let member_address =
+                pubkey_of_signer(arg_matches, "member_address", &mut wallet_manager).unwrap();
 
             command_update_pointer_address(
                 config,
@@ -6226,13 +6679,28 @@ async fn process_command_inner(
                 .map(|s| Pubkey::from_str(s).unwrap_or_else(print_error_and_exit))
                 .collect::<Vec<_>>();
             if arg_matches.is_present("confidential") {
-                let (withdraw_withheld_elgamal_keypair, _) =
-                    derive_confidential_keys(&*authority_signer, b"")
-                        .map_err(|err| err.to_string())?;
-                let (owner_signer, owner) =
-                    config.signer_or_default(arg_matches, "owner", &mut wallet_manager);
-                let (_, destination_aes_key) =
-                    derive_confidential_keys(&*owner_signer, b"").map_err(|err| err.to_string())?;
+                let withdraw_withheld_elgamal_keypair = if arg_matches
+                    .is_present("withdraw_withheld_authority_elgamal_keypair")
+                {
+                    elgamal_keypair_of(arg_matches, "withdraw_withheld_authority_elgamal_keypair")
+                        .map_err(|err| format!("Failed to read ElGamal keypair: {err}"))?
+                } else {
+                    derive_confidential_keys(&*authority_signer)
+                        .map_err(|err| err.to_string())?
+                        .0
+                };
+                let (destination_aes_key, owner) = if arg_matches.is_present("destination_aes_key")
+                {
+                    let aes_key = aes_key_of(arg_matches, "destination_aes_key")
+                        .map_err(|err| format!("Failed to read AES key: {err}"))?;
+                    (aes_key, None)
+                } else {
+                    let (owner_signer, owner) =
+                        config.signer_or_default(arg_matches, "owner", &mut wallet_manager);
+                    let (_, aes_key) =
+                        derive_confidential_keys(&*owner_signer).map_err(|err| err.to_string())?;
+                    (aes_key, Some(owner))
+                };
 
                 command_withdraw_withheld_confidential_tokens(
                     config,
@@ -6243,6 +6711,7 @@ async fn process_command_inner(
                     include_mint,
                     &withdraw_withheld_elgamal_keypair,
                     &destination_aes_key,
+                    arg_matches.get_one::<Amount>("amount").copied(),
                     bulk_signers,
                 )
                 .await
@@ -6388,12 +6857,8 @@ async fn process_command_inner(
 
             let account = pubkey_of_signer(arg_matches, "address", &mut wallet_manager).unwrap();
 
-            // Deriving ElGamal and AES key from signer. Custom ElGamal and AES keys will be
-            // supported in the future once upgrading to clap-v3.
-            //
-            // NOTE:: Seed bytes are hardcoded to be empty bytes for now. They will be
-            // updated once custom ElGamal and AES keys are supported.
-            let (elgamal_keypair, aes_key) = derive_confidential_keys(&*owner_signer, b"").unwrap();
+            let (elgamal_keypair, aes_key) =
+                confidential_keys_from_matches_or_signer(arg_matches, owner_signer.as_ref())?;
 
             if config.multisigner_pubkeys.is_empty() {
                 push_signer_with_dedup(owner_signer, &mut bulk_signers);
@@ -6423,6 +6888,18 @@ async fn process_command_inner(
             .await
         }
         (CommandName::ApproveConfidentialTransferAccount, arg_matches) => {
+            let token = pubkey_of_signer(arg_matches, "token", &mut wallet_manager).unwrap();
+            // Offline signing needs the mint with `--address`, since the approve instruction
+            // takes it. Clap can't make a conflict depend on the offline args, so check it here.
+            if token.is_some()
+                && arg_matches.is_present("address")
+                && !config.sign_only
+                && !arg_matches.is_present(SIGNER_ARG.name)
+            {
+                return Err(
+                    "The token mint cannot be used with --address unless signing offline".into(),
+                );
+            }
             let account = config
                 .associated_token_address_or_override(arg_matches, "address", &mut wallet_manager)
                 .await?;
@@ -6433,8 +6910,14 @@ async fn process_command_inner(
             );
             push_signer_with_dedup(authority_signer, &mut bulk_signers);
 
-            command_approve_confidential_transfer_account(config, account, authority, bulk_signers)
-                .await
+            command_approve_confidential_transfer_account(
+                config,
+                account,
+                authority,
+                bulk_signers,
+                token,
+            )
+            .await
         }
         (CommandName::EmptyConfidentialTransferAccount, arg_matches) => {
             let account = config
@@ -6443,19 +6926,18 @@ async fn process_command_inner(
             let (owner_signer, owner) =
                 config.signer_or_default(arg_matches, "owner", &mut wallet_manager);
 
-            // Use the same signer-derived key as configure-confidential-transfer-account.
-            let (elgamal_keypair, _) =
-                derive_confidential_keys(&*owner_signer, b"").map_err(|err| err.to_string())?;
+            let custom_keys = custom_confidential_keys_of(arg_matches)?;
 
             if config.multisigner_pubkeys.is_empty() {
-                push_signer_with_dedup(owner_signer, &mut bulk_signers);
+                push_signer_with_dedup(owner_signer.clone(), &mut bulk_signers);
             }
 
             command_empty_confidential_transfer_account(
                 config,
                 account,
                 owner,
-                &elgamal_keypair,
+                custom_keys,
+                owner_signer,
                 bulk_signers,
             )
             .await
@@ -6506,30 +6988,19 @@ async fn process_command_inner(
                 config.signer_or_default(arg_matches, "owner", &mut wallet_manager);
             let mint_decimals = arg_matches.get_one::<u8>(MINT_DECIMALS_ARG.name).copied();
 
-            let (instruction_type, elgamal_keypair, aes_key) = match c {
+            let (instruction_type, custom_keys) = match c {
                 CommandName::DepositConfidentialTokens => {
-                    (ConfidentialInstructionType::Deposit, None, None)
+                    (ConfidentialInstructionType::Deposit, None)
                 }
-                CommandName::WithdrawConfidentialTokens => {
-                    // Deriving ElGamal and AES key from signer. Custom ElGamal and AES keys will be
-                    // supported in the future once upgrading to clap-v3.
-                    //
-                    // NOTE:: Seed bytes are hardcoded to be empty bytes for now. They will be
-                    // updated once custom ElGamal and AES keys are supported.
-                    let (elgamal_keypair, aes_key) =
-                        derive_confidential_keys(&*owner_signer, b"").unwrap();
-
-                    (
-                        ConfidentialInstructionType::Withdraw,
-                        Some(elgamal_keypair),
-                        Some(aes_key),
-                    )
-                }
+                CommandName::WithdrawConfidentialTokens => (
+                    ConfidentialInstructionType::Withdraw,
+                    custom_confidential_keys_of(arg_matches)?,
+                ),
                 _ => panic!("Instruction not supported"),
             };
 
             if config.multisigner_pubkeys.is_empty() {
-                push_signer_with_dedup(owner_signer, &mut bulk_signers);
+                push_signer_with_dedup(owner_signer.clone(), &mut bulk_signers);
             }
 
             command_deposit_withdraw_confidential_tokens(
@@ -6541,8 +7012,8 @@ async fn process_command_inner(
                 amount,
                 mint_decimals,
                 instruction_type,
-                elgamal_keypair.as_ref(),
-                aes_key.as_ref(),
+                custom_keys,
+                owner_signer,
             )
             .await
         }
@@ -6554,15 +7025,10 @@ async fn process_command_inner(
 
             let account = pubkey_of_signer(arg_matches, "address", &mut wallet_manager).unwrap();
 
-            // Deriving ElGamal and AES key from signer. Custom ElGamal and AES keys will be
-            // supported in the future once upgrading to clap-v3.
-            //
-            // NOTE:: Seed bytes are hardcoded to be empty bytes for now. They will be
-            // updated once custom ElGamal and AES keys are supported.
-            let (elgamal_keypair, aes_key) = derive_confidential_keys(&*owner_signer, b"").unwrap();
+            let custom_keys = custom_confidential_keys_of(arg_matches)?;
 
             if config.multisigner_pubkeys.is_empty() {
-                push_signer_with_dedup(owner_signer, &mut bulk_signers);
+                push_signer_with_dedup(owner_signer.clone(), &mut bulk_signers);
             }
 
             command_apply_pending_balance(
@@ -6571,8 +7037,8 @@ async fn process_command_inner(
                 owner,
                 account,
                 bulk_signers,
-                &elgamal_keypair,
-                &aes_key,
+                custom_keys,
+                owner_signer,
             )
             .await
         }
@@ -6609,6 +7075,38 @@ async fn process_command_inner(
                 token,
                 mint_authority,
                 new_decryptable_supply,
+                bulk_signers,
+            )
+            .await
+        }
+        (CommandName::RotateSupplyElgamalPubkey, arg_matches) => {
+            let token = pubkey_of_signer(arg_matches, "token", &mut wallet_manager)
+                .unwrap()
+                .unwrap();
+            let new_supply_elgamal_pubkey: elgamal::ElGamalPubkey =
+                elgamal_pubkey_of(arg_matches, "new_elgamal_pubkey")
+                    .and_then(|pubkey| {
+                        pubkey
+                            .try_into()
+                            .map_err(|_| "invalid ElGamal pubkey".to_string())
+                    })
+                    .map_err(|error| {
+                        format!("Failed to read new supply ElGamal pubkey: {error}")
+                    })?;
+            let supply_keys = custom_confidential_keys_of(arg_matches)?;
+
+            let (mint_authority_signer, mint_authority) =
+                config.signer_or_default(arg_matches, "owner", &mut wallet_manager);
+            if config.multisigner_pubkeys.is_empty() {
+                push_signer_with_dedup(mint_authority_signer, &mut bulk_signers);
+            }
+
+            command_rotate_supply_elgamal_pubkey(
+                config,
+                token,
+                mint_authority,
+                new_supply_elgamal_pubkey,
+                supply_keys,
                 bulk_signers,
             )
             .await

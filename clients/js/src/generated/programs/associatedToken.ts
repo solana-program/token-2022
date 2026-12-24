@@ -19,6 +19,7 @@ import {
     type ClientWithTransactionPlanning,
     type ClientWithTransactionSending,
     type ExtendedClient,
+    type HasAddress,
     type Instruction,
     type InstructionWithData,
     type ReadonlyUint8Array,
@@ -27,14 +28,18 @@ import { addSelfPlanAndSendFunctions, type SelfPlanAndSendFunctions } from '@sol
 import {
     getCreateAssociatedTokenIdempotentInstructionAsync,
     getCreateAssociatedTokenInstructionAsync,
+    getCreateAssociatedTokenWithArgsInstructionAsync,
     getRecoverNestedAssociatedTokenInstructionAsync,
     parseCreateAssociatedTokenIdempotentInstruction,
     parseCreateAssociatedTokenInstruction,
+    parseCreateAssociatedTokenWithArgsInstruction,
     parseRecoverNestedAssociatedTokenInstruction,
     type CreateAssociatedTokenAsyncInput,
     type CreateAssociatedTokenIdempotentAsyncInput,
+    type CreateAssociatedTokenWithArgsAsyncInput,
     type ParsedCreateAssociatedTokenIdempotentInstruction,
     type ParsedCreateAssociatedTokenInstruction,
+    type ParsedCreateAssociatedTokenWithArgsInstruction,
     type ParsedRecoverNestedAssociatedTokenInstruction,
     type RecoverNestedAssociatedTokenAsyncInput,
 } from '../instructions';
@@ -47,6 +52,7 @@ export enum AssociatedTokenInstruction {
     CreateAssociatedToken,
     CreateAssociatedTokenIdempotent,
     RecoverNestedAssociatedToken,
+    CreateAssociatedTokenWithArgs,
 }
 
 export function identifyAssociatedTokenInstruction(
@@ -61,6 +67,9 @@ export function identifyAssociatedTokenInstruction(
     }
     if (containsBytes(data, getU8Encoder().encode(2), 0)) {
         return AssociatedTokenInstruction.RecoverNestedAssociatedToken;
+    }
+    if (containsBytes(data, getU8Encoder().encode(3), 0)) {
+        return AssociatedTokenInstruction.CreateAssociatedTokenWithArgs;
     }
     throw new SolanaError(SOLANA_ERROR__PROGRAM_CLIENTS__FAILED_TO_IDENTIFY_INSTRUCTION, {
         instructionData: data,
@@ -77,7 +86,10 @@ export type ParsedAssociatedTokenInstruction<TProgram extends string = 'ATokenGP
       } & ParsedCreateAssociatedTokenIdempotentInstruction<TProgram>)
     | ({
           instructionType: AssociatedTokenInstruction.RecoverNestedAssociatedToken;
-      } & ParsedRecoverNestedAssociatedTokenInstruction<TProgram>);
+      } & ParsedRecoverNestedAssociatedTokenInstruction<TProgram>)
+    | ({
+          instructionType: AssociatedTokenInstruction.CreateAssociatedTokenWithArgs;
+      } & ParsedCreateAssociatedTokenWithArgsInstruction<TProgram>);
 
 export function parseAssociatedTokenInstruction<TProgram extends string>(
     instruction: Instruction<TProgram> & InstructionWithData<ReadonlyUint8Array>,
@@ -105,6 +117,13 @@ export function parseAssociatedTokenInstruction<TProgram extends string>(
                 ...parseRecoverNestedAssociatedTokenInstruction(instruction),
             };
         }
+        case AssociatedTokenInstruction.CreateAssociatedTokenWithArgs: {
+            assertIsInstructionWithAccounts(instruction);
+            return {
+                instructionType: AssociatedTokenInstruction.CreateAssociatedTokenWithArgs,
+                ...parseCreateAssociatedTokenWithArgsInstruction(instruction),
+            };
+        }
         default:
             throw new SolanaError(SOLANA_ERROR__PROGRAM_CLIENTS__UNRECOGNIZED_INSTRUCTION_TYPE, {
                 instructionType: instructionType as string,
@@ -123,13 +142,20 @@ export type AssociatedTokenPlugin = {
 export type AssociatedTokenPluginInstructions = {
     createAssociatedToken: (
         input: MakeOptional<CreateAssociatedTokenAsyncInput, 'payer'>,
+        config?: { programAddress?: Address | HasAddress },
     ) => ReturnType<typeof getCreateAssociatedTokenInstructionAsync> & SelfPlanAndSendFunctions;
     createAssociatedTokenIdempotent: (
         input: MakeOptional<CreateAssociatedTokenIdempotentAsyncInput, 'payer'>,
+        config?: { programAddress?: Address | HasAddress },
     ) => ReturnType<typeof getCreateAssociatedTokenIdempotentInstructionAsync> & SelfPlanAndSendFunctions;
     recoverNestedAssociatedToken: (
         input: RecoverNestedAssociatedTokenAsyncInput,
+        config?: { programAddress?: Address | HasAddress },
     ) => ReturnType<typeof getRecoverNestedAssociatedTokenInstructionAsync> & SelfPlanAndSendFunctions;
+    createAssociatedTokenWithArgs: (
+        input: MakeOptional<CreateAssociatedTokenWithArgsAsyncInput, 'payer'>,
+        config?: { programAddress?: Address | HasAddress },
+    ) => ReturnType<typeof getCreateAssociatedTokenWithArgsInstructionAsync> & SelfPlanAndSendFunctions;
 };
 
 export type AssociatedTokenPluginPdas = { associatedToken: typeof findAssociatedTokenPda };
@@ -138,30 +164,51 @@ export type AssociatedTokenPluginRequirements = ClientWithPayer &
     ClientWithTransactionPlanning &
     ClientWithTransactionSending;
 
-export function associatedTokenProgram() {
+export function associatedTokenProgram(config: { programAddress?: Address | HasAddress } = {}) {
     return <T extends AssociatedTokenPluginRequirements>(
         client: T,
     ): ExtendedClient<T, { associatedToken: AssociatedTokenPlugin }> => {
         return extendClient(client, {
             associatedToken: <AssociatedTokenPlugin>{
                 instructions: {
-                    createAssociatedToken: input =>
+                    createAssociatedToken: (input, instructionConfig) =>
                         addSelfPlanAndSendFunctions(
                             client,
-                            getCreateAssociatedTokenInstructionAsync({ ...input, payer: input.payer ?? client.payer }),
+                            getCreateAssociatedTokenInstructionAsync(
+                                { ...input, payer: input.payer ?? client.payer },
+                                { programAddress: instructionConfig?.programAddress ?? config.programAddress },
+                            ),
                         ),
-                    createAssociatedTokenIdempotent: input =>
+                    createAssociatedTokenIdempotent: (input, instructionConfig) =>
                         addSelfPlanAndSendFunctions(
                             client,
-                            getCreateAssociatedTokenIdempotentInstructionAsync({
-                                ...input,
-                                payer: input.payer ?? client.payer,
+                            getCreateAssociatedTokenIdempotentInstructionAsync(
+                                { ...input, payer: input.payer ?? client.payer },
+                                { programAddress: instructionConfig?.programAddress ?? config.programAddress },
+                            ),
+                        ),
+                    recoverNestedAssociatedToken: (input, instructionConfig) =>
+                        addSelfPlanAndSendFunctions(
+                            client,
+                            getRecoverNestedAssociatedTokenInstructionAsync(input, {
+                                programAddress: instructionConfig?.programAddress ?? config.programAddress,
                             }),
                         ),
-                    recoverNestedAssociatedToken: input =>
-                        addSelfPlanAndSendFunctions(client, getRecoverNestedAssociatedTokenInstructionAsync(input)),
+                    createAssociatedTokenWithArgs: (input, instructionConfig) =>
+                        addSelfPlanAndSendFunctions(
+                            client,
+                            getCreateAssociatedTokenWithArgsInstructionAsync(
+                                { ...input, payer: input.payer ?? client.payer },
+                                { programAddress: instructionConfig?.programAddress ?? config.programAddress },
+                            ),
+                        ),
                 },
-                pdas: { associatedToken: findAssociatedTokenPda },
+                pdas: {
+                    associatedToken: (seeds, pdaConfig) =>
+                        findAssociatedTokenPda(seeds, {
+                            programAddress: pdaConfig?.programAddress ?? config.programAddress,
+                        }),
+                },
                 identifyInstruction: identifyAssociatedTokenInstruction,
                 parseInstruction: parseAssociatedTokenInstruction,
             },

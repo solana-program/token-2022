@@ -18,12 +18,14 @@ import {
     createInitializeMintInstruction,
     getMintLen,
     getTokenMetadata,
+    MULTISIG_SIZE,
     tokenMetadataInitialize,
     tokenMetadataInitializeWithRentTransfer,
     tokenMetadataRemoveKey,
     tokenMetadataUpdateAuthority,
     tokenMetadataUpdateField,
     tokenMetadataUpdateFieldWithRentTransfer,
+    TYPE_SIZE,
 } from '../../src';
 import { TEST_PROGRAM_ID, newAccountWithLamports, getConnection } from '../common';
 
@@ -149,6 +151,24 @@ describe('tokenMetadata', async () => {
             uri: 'uri',
             additionalMetadata: [],
         });
+    });
+
+    it('can initialize with rent transfer when the mint needs padding', async () => {
+        await tokenMetadataInitializeWithRentTransfer(
+            connection,
+            payer,
+            mint.publicKey,
+            updateAuthority.publicKey,
+            mintAuthority,
+            'Padded mint',
+            'PAD',
+            'https://example.com/abc',
+            [mintAuthority],
+            undefined,
+            TEST_PROGRAM_ID,
+        );
+        const info = await connection.getAccountInfo(mint.publicKey);
+        expect(info?.data.length).to.equal(MULTISIG_SIZE + TYPE_SIZE);
     });
 
     it('can update an existing default field', async () => {

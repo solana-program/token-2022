@@ -1,3 +1,4 @@
+import type { Buffer } from 'buffer';
 import type { AccountInfo, PublicKey } from '@solana/web3.js';
 
 import { ACCOUNT_SIZE } from '../state/account.js';
@@ -62,6 +63,11 @@ export const LENGTH_SIZE = 2;
 
 function addTypeAndLengthToLen(len: number): number {
     return len + TYPE_SIZE + LENGTH_SIZE;
+}
+
+// The program pads an account that would otherwise be the size of a multisig.
+function adjustLenForMultisig(len: number): number {
+    return len === MULTISIG_SIZE ? len + TYPE_SIZE : len;
 }
 
 function isVariableLengthExtension(e: ExtensionType): boolean {
@@ -204,18 +210,19 @@ export function isAccountExtension(e: ExtensionType): boolean {
     }
 }
 
-export function getAccountTypeOfMintType(e: ExtensionType): ExtensionType {
+export function getAccountTypeOfMintType(e: ExtensionType): ExtensionType[] {
     switch (e) {
         case ExtensionType.TransferFeeConfig:
-            return ExtensionType.TransferFeeAmount;
+            return [ExtensionType.TransferFeeAmount];
         case ExtensionType.ConfidentialTransferMint:
-            return ExtensionType.ConfidentialTransferAccount;
+            return [ExtensionType.ConfidentialTransferAccount];
         case ExtensionType.NonTransferable:
-            return ExtensionType.NonTransferableAccount;
+            // The program also initializes `ImmutableOwner` on accounts of a non-transferable mint.
+            return [ExtensionType.NonTransferableAccount, ExtensionType.ImmutableOwner];
         case ExtensionType.TransferHook:
-            return ExtensionType.TransferHookAccount;
+            return [ExtensionType.TransferHookAccount];
         case ExtensionType.PausableConfig:
-            return ExtensionType.PausableAccount;
+            return [ExtensionType.PausableAccount];
         case ExtensionType.TransferFeeAmount:
         case ExtensionType.ConfidentialTransferAccount:
         case ExtensionType.CpiGuard:
@@ -237,7 +244,7 @@ export function getAccountTypeOfMintType(e: ExtensionType): ExtensionType {
         case ExtensionType.ScaledUiAmountConfig:
         case ExtensionType.PausableAccount:
         case ExtensionType.PermissionedBurn:
-            return ExtensionType.Uninitialized;
+            return [ExtensionType.Uninitialized];
     }
 }
 
@@ -264,11 +271,7 @@ function getLen(
                     return addTypeAndLengthToLen(len);
                 })
                 .reduce((a, b) => a + b, 0);
-        if (accountLength === MULTISIG_SIZE) {
-            return accountLength + TYPE_SIZE;
-        } else {
-            return accountLength;
-        }
+        return adjustLenForMultisig(accountLength);
     }
 }
 
@@ -301,8 +304,10 @@ export function getExtensionData(extension: ExtensionType, tlvData: Buffer): Buf
 export function getExtensionTypes(tlvData: Buffer): ExtensionType[] {
     const extensionTypes = [];
     let extensionTypeIndex = 0;
-    while (extensionTypeIndex < tlvData.length) {
+    while (extensionTypeIndex + TYPE_SIZE <= tlvData.length) {
         const entryType = tlvData.readUInt16LE(extensionTypeIndex);
+        // Uninitialized data marks the end and may contain only the type, without a length.
+        if (entryType === ExtensionType.Uninitialized) break;
         extensionTypes.push(entryType);
         const entryLength = tlvData.readUInt16LE(extensionTypeIndex + TYPE_SIZE);
         extensionTypeIndex += addTypeAndLengthToLen(entryLength);
@@ -312,7 +317,7 @@ export function getExtensionTypes(tlvData: Buffer): ExtensionType[] {
 
 export function getAccountLenForMint(mint: Mint): number {
     const extensionTypes = getExtensionTypes(mint.tlvData);
-    const accountExtensions = extensionTypes.map(getAccountTypeOfMintType);
+    const accountExtensions = extensionTypes.flatMap(getAccountTypeOfMintType);
     return getAccountLen(accountExtensions);
 }
 
@@ -326,8 +331,12 @@ export function getNewAccountLenForExtensionLen(
     const mint = unpackMint(address, info, programId);
     const extensionData = getExtensionData(extensionType, mint.tlvData);
 
+    // Not `info.data.length`, which also counts the padding of an already padded mint.
+    const currentLen = getExtensionTypes(mint.tlvData)
+        .map(type => addTypeAndLengthToLen(getExtensionData(type, mint.tlvData)!.length))
+        .reduce((a, b) => a + b, ACCOUNT_SIZE + ACCOUNT_TYPE_SIZE);
     const currentExtensionLen = extensionData ? addTypeAndLengthToLen(extensionData.length) : 0;
     const newExtensionLen = addTypeAndLengthToLen(extensionLen);
 
-    return info.data.length + newExtensionLen - currentExtensionLen;
+    return adjustLenForMultisig(currentLen + newExtensionLen - currentExtensionLen);
 }

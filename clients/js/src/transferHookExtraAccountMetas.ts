@@ -30,6 +30,7 @@ import {
     getUnionDecoder,
     getUnionEncoder,
     isSignerRole,
+    isTransactionSigner,
     isWritableRole,
     mergeRoles,
     padLeftDecoder,
@@ -39,20 +40,36 @@ import {
     unwrapOption,
     type Address,
     type AccountMeta,
+    type Account,
     type AccountSignerMeta,
     type ClientWithRpc,
     type Codec,
     type Decoder,
     type Encoder,
     type GetAccountInfoApi,
+    type HasAddress,
     type Instruction,
     type ProgramDerivedAddress,
     type ReadonlyUint8Array,
     type Rpc,
     type TransactionSigner,
 } from '@solana/kit';
+import {
+    getAddressFromResolvedInstructionAccount,
+    type InstructionAccountInput,
+    type InstructionSignerInput,
+} from '@solana/kit/program-client-core';
 
-import { fetchMint, getTransferCheckedInstruction, TOKEN_2022_PROGRAM_ADDRESS, type Extension } from './generated';
+import {
+    ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
+    fetchMint,
+    findAssociatedTokenPda,
+    getTransferCheckedInstruction,
+    TOKEN_2022_PROGRAM_ADDRESS,
+    type Extension,
+    type Mint,
+} from './generated';
+import { getNewAssociatedTokenAccountData } from './newAssociatedTokenAccountData';
 
 const EXTRA_ACCOUNT_METAS_SEED = 'extra-account-metas';
 
@@ -372,11 +389,30 @@ function getExtraAccountMetaSeedsDecoder(): Decoder<ExtraAccountMetaSeed[]> {
     });
 }
 
+/** Account data to resolve seeds against instead of fetching it, keyed by address. */
+export type AccountDataOverrides = ReadonlyMap<Address, ReadonlyUint8Array>;
+
+async function getAccountDataForResolution(
+    address: Address,
+    rpc: Rpc<GetAccountInfoApi>,
+    accountDataOverrides: AccountDataOverrides | undefined,
+): Promise<ReadonlyUint8Array | undefined> {
+    const override = accountDataOverrides?.get(address);
+    if (override) {
+        return override;
+    }
+    const account = await fetchEncodedAccount(rpc, address);
+    return account.exists ? account.data : undefined;
+}
+
+const SYSTEM_PROGRAM_ADDRESS = '11111111111111111111111111111111' as Address<'11111111111111111111111111111111'>;
+
 async function resolveSeed(
     seed: ExtraAccountMetaSeed,
     previousMetas: Address[],
     instructionData: ReadonlyUint8Array,
     rpc: Rpc<GetAccountInfoApi>,
+    accountDataOverrides?: AccountDataOverrides,
 ): Promise<ReadonlyUint8Array> {
     switch (seed.__kind) {
         case 'Literal':
@@ -401,19 +437,19 @@ async function resolveSeed(
                     'Invalid transfer hook seed: account-data seed references an out-of-bounds account index.',
                 );
             }
-            const account = await fetchEncodedAccount(rpc, previousMetas[seed.accountIndex]);
-            if (!account.exists) {
+            const data = await getAccountDataForResolution(previousMetas[seed.accountIndex], rpc, accountDataOverrides);
+            if (data === undefined) {
                 throw new Error(
                     `Invalid transfer hook seed: account ${previousMetas[seed.accountIndex]} required by an ` +
                         'account-data seed was not found.',
                 );
             }
-            if (account.data.length < seed.dataIndex + seed.length) {
+            if (data.length < seed.dataIndex + seed.length) {
                 throw new Error(
                     "Invalid transfer hook seed: account data is shorter than the seed's declared offset/length.",
                 );
             }
-            return account.data.slice(seed.dataIndex, seed.dataIndex + seed.length);
+            return data.slice(seed.dataIndex, seed.dataIndex + seed.length);
         }
     }
 }
@@ -428,8 +464,11 @@ export async function resolveSeeds(
     previousMetas: Address[],
     instructionData: ReadonlyUint8Array,
     rpc: Rpc<GetAccountInfoApi>,
+    accountDataOverrides?: AccountDataOverrides,
 ): Promise<ReadonlyUint8Array[]> {
-    return await Promise.all(seeds.map(seed => resolveSeed(seed, previousMetas, instructionData, rpc)));
+    return await Promise.all(
+        seeds.map(seed => resolveSeed(seed, previousMetas, instructionData, rpc, accountDataOverrides)),
+    );
 }
 
 /**
@@ -499,6 +538,7 @@ export async function resolvePubkeyData(
     previousMetas: Address[],
     instructionData: ReadonlyUint8Array,
     rpc: Rpc<GetAccountInfoApi>,
+    accountDataOverrides?: AccountDataOverrides,
 ): Promise<Address> {
     if (config.__kind === 'InstructionData') {
         if (instructionData.length < config.index + PUBLIC_KEY_LENGTH) {
@@ -515,18 +555,18 @@ export async function resolvePubkeyData(
             'Invalid transfer hook pubkey data: account-data source references an out-of-bounds account index.',
         );
     }
-    const account = await fetchEncodedAccount(rpc, previousMetas[config.accountIndex]);
-    if (!account.exists) {
+    const data = await getAccountDataForResolution(previousMetas[config.accountIndex], rpc, accountDataOverrides);
+    if (data === undefined) {
         throw new Error(
             `Invalid transfer hook pubkey data: account ${previousMetas[config.accountIndex]} was not found.`,
         );
     }
-    if (account.data.length < config.dataIndex + PUBLIC_KEY_LENGTH) {
+    if (data.length < config.dataIndex + PUBLIC_KEY_LENGTH) {
         throw new Error(
             'Invalid transfer hook pubkey data: account data is too small to contain a pubkey at the declared offset.',
         );
     }
-    return getAddressDecoder().decode(account.data, config.dataIndex);
+    return getAddressDecoder().decode(data, config.dataIndex);
 }
 
 /** An `ExtraAccountMeta` resolved into the real account it refers to. */
@@ -550,6 +590,7 @@ export async function resolveExtraAccountMeta(
     instructionData: ReadonlyUint8Array,
     transferHookProgramAddress: Address,
     rpc: Rpc<GetAccountInfoApi>,
+    accountDataOverrides?: AccountDataOverrides,
 ): Promise<ResolvedExtraAccountMeta> {
     const { config, isSigner, isWritable } = extraMeta;
 
@@ -557,7 +598,13 @@ export async function resolveExtraAccountMeta(
         case 'Literal':
             return { address: config.address, isSigner, isWritable };
         case 'PubkeyData': {
-            const address = await resolvePubkeyData(config.pubkeyData, previousMetas, instructionData, rpc);
+            const address = await resolvePubkeyData(
+                config.pubkeyData,
+                previousMetas,
+                instructionData,
+                rpc,
+                accountDataOverrides,
+            );
             return { address, isSigner, isWritable };
         }
         case 'ProgramPda':
@@ -574,7 +621,7 @@ export async function resolveExtraAccountMeta(
                 }
                 programAddress = previousMetas[config.accountIndex];
             }
-            const seeds = await resolveSeeds(config.seeds, previousMetas, instructionData, rpc);
+            const seeds = await resolveSeeds(config.seeds, previousMetas, instructionData, rpc, accountDataOverrides);
             const [address] = await getProgramDerivedAddress({ programAddress, seeds });
             return { address, isSigner, isWritable };
         }
@@ -630,15 +677,83 @@ function getExecuteInstructionData(amount: bigint): ReadonlyUint8Array {
 
 export type ResolveExtraAccountMetasForExecuteInput = {
     rpc: Rpc<GetAccountInfoApi>;
-    transferHookProgramAddress: Address;
-    source: Address;
-    mint: Address;
-    destination: Address;
-    owner: Address;
+    transferHookProgramAddress: InstructionAccountInput;
+    source: InstructionAccountInput;
+    mint: InstructionAccountInput;
+    destination: InstructionAccountInput;
+    owner: InstructionAccountInput;
     amount: number | bigint;
     /** The transfer hook's validation account. Derived via `findExtraAccountMetaListPda` if omitted. */
-    validateStatePubkey?: Address;
+    validateStatePubkey?: InstructionAccountInput;
+    /**
+     * Wallet whose ATA is `destination`, when an earlier instruction in this transaction creates it.
+     * Throws if `destination` isn't that ATA.
+     */
+    recipient?: InstructionAccountInput;
+    /** The token program the mint belongs to. Defaults to Token-2022. */
+    tokenProgram?: Address | HasAddress;
+    /** The associated token program `recipient`'s account is derived with. Defaults to the ATA program. */
+    associatedTokenProgram?: Address | HasAddress;
 };
+
+type RecipientInput = Pick<
+    ResolveExtraAccountMetasForExecuteInput,
+    'associatedTokenProgram' | 'destination' | 'mint' | 'recipient' | 'tokenProgram'
+>;
+
+async function assertDestinationIsRecipientAta(input: RecipientInput): Promise<void> {
+    if (input.recipient === undefined) {
+        return;
+    }
+    const recipient = getAddressFromResolvedInstructionAccount('recipient', input.recipient);
+    const destination = getAddressFromResolvedInstructionAccount('destination', input.destination);
+    const [recipientAta] = await findAssociatedTokenPda(
+        {
+            mint: getAddressFromResolvedInstructionAccount('mint', input.mint),
+            owner: recipient,
+            tokenProgram: getAddressFromResolvedInstructionAccount(
+                'tokenProgram',
+                input.tokenProgram ?? TOKEN_2022_PROGRAM_ADDRESS,
+            ),
+        },
+        { programAddress: input.associatedTokenProgram ?? ASSOCIATED_TOKEN_PROGRAM_ADDRESS },
+    );
+    if (recipientAta !== destination) {
+        throw new Error(
+            `Invalid transfer hook recipient: the destination ${destination} is not the associated token account of ${recipient} for this mint, which is ${recipientAta}.`,
+        );
+    }
+}
+
+// Uses the destination's chain data once it is a token account, else the data its creation writes.
+async function getDestinationDataOverrides(
+    input: ResolveExtraAccountMetasForExecuteInput,
+    mint: Account<Mint> | undefined,
+): Promise<AccountDataOverrides | undefined> {
+    if (input.recipient === undefined) {
+        return undefined;
+    }
+    const destinationAddress = getAddressFromResolvedInstructionAccount('destination', input.destination);
+    const mintAddress = getAddressFromResolvedInstructionAccount('mint', input.mint);
+    const tokenProgram = getAddressFromResolvedInstructionAccount(
+        'tokenProgram',
+        input.tokenProgram ?? TOKEN_2022_PROGRAM_ADDRESS,
+    );
+    const destination = await fetchEncodedAccount(input.rpc, destinationAddress);
+    if (destination.exists && destination.programAddress === tokenProgram) {
+        return new Map([[destinationAddress, destination.data]]);
+    }
+    if (destination.exists && destination.programAddress !== SYSTEM_PROGRAM_ADDRESS) {
+        throw new Error(
+            `Invalid transfer hook recipient: the destination ${destinationAddress} is owned by ${destination.programAddress}, not ${tokenProgram}.`,
+        );
+    }
+    const data = getNewAssociatedTokenAccountData(
+        mint ?? (await fetchMint(input.rpc, mintAddress)),
+        getAddressFromResolvedInstructionAccount('recipient', input.recipient),
+    );
+    return new Map([[destinationAddress, data]]);
+}
 
 /**
  * Resolves the extra accounts a transfer hook program's `Execute` CPI needs, ready to append to
@@ -656,23 +771,38 @@ export type ResolveExtraAccountMetasForExecuteInput = {
 export async function resolveExtraAccountMetasForExecute(
     input: ResolveExtraAccountMetasForExecuteInput,
 ): Promise<AccountMeta<Address>[]> {
+    await assertDestinationIsRecipientAta(input);
+    return await resolveExtraAccountMetasForExecuteWithMint(input, undefined);
+}
+
+async function resolveExtraAccountMetasForExecuteWithMint(
+    input: ResolveExtraAccountMetasForExecuteInput,
+    mintAccount: Account<Mint> | undefined,
+): Promise<AccountMeta<Address>[]> {
+    const mint = getAddressFromResolvedInstructionAccount('mint', input.mint);
+    const transferHookProgramAddress = getAddressFromResolvedInstructionAccount(
+        'transferHookProgramAddress',
+        input.transferHookProgramAddress,
+    );
     const [validateStatePubkey] = input.validateStatePubkey
-        ? [input.validateStatePubkey]
-        : await findExtraAccountMetaListPda({ mint: input.mint }, { programAddress: input.transferHookProgramAddress });
+        ? [getAddressFromResolvedInstructionAccount('validateStatePubkey', input.validateStatePubkey)]
+        : await findExtraAccountMetaListPda({ mint }, { programAddress: transferHookProgramAddress });
 
     const validateStateAccount = await fetchEncodedAccount(input.rpc, validateStatePubkey);
     if (!validateStateAccount.exists) {
         return [];
     }
 
+    const accountDataOverrides = await getDestinationDataOverrides(input, mintAccount);
+
     const validateStateData = getExtraAccountMetasDecoder().decode(validateStateAccount.data);
     const instructionData = getExecuteInstructionData(BigInt(input.amount));
 
     const baseMetas: AccountMeta<Address>[] = [
-        input.source,
-        input.mint,
-        input.destination,
-        input.owner,
+        getAddressFromResolvedInstructionAccount('source', input.source),
+        mint,
+        getAddressFromResolvedInstructionAccount('destination', input.destination),
+        getAddressFromResolvedInstructionAccount('owner', input.owner),
         validateStatePubkey,
     ].map(address => ({ address, role: AccountRole.READONLY }));
     const previousAddresses: Address[] = baseMetas.map(meta => meta.address);
@@ -683,8 +813,9 @@ export async function resolveExtraAccountMetasForExecute(
             extraAccountMeta,
             previousAddresses,
             instructionData,
-            input.transferHookProgramAddress,
+            transferHookProgramAddress,
             input.rpc,
+            accountDataOverrides,
         );
         const role = accountRoleFromBooleans(resolved.isSigner, resolved.isWritable);
         const deEscalated = deEscalateAccountMeta({ address: resolved.address, role }, [
@@ -697,13 +828,10 @@ export async function resolveExtraAccountMetasForExecute(
 
     return [
         ...resolvedMetas,
-        { address: input.transferHookProgramAddress, role: AccountRole.READONLY },
+        { address: transferHookProgramAddress, role: AccountRole.READONLY },
         { address: validateStatePubkey, role: AccountRole.READONLY },
     ];
 }
-
-// The default system program address, used when initializing a validation account.
-const SYSTEM_PROGRAM_ADDRESS = '11111111111111111111111111111111' as Address<'11111111111111111111111111111111'>;
 
 // `spl-transfer-hook-interface:initialize-extra-account-metas` and `...:update-extra-account-metas`,
 // as `sha256(namespace)[0..8]`. The instruction data is the discriminator followed by the extra
@@ -726,26 +854,29 @@ function getExtraAccountMetaListInstructionData(
 
 export type DefaultExtraAccountMetaListInstructionAsyncInput = {
     /** The mint the transfer hook is configured for. */
-    mint: Address;
+    mint: InstructionAccountInput;
     /** The transfer hook program's extra-account-meta-list update authority. */
-    authority: Address | TransactionSigner;
+    authority: Address | HasAddress;
     /** The extra accounts to write into the validation account. */
     extraAccountMetas: ExtraAccountMeta[];
     /** The transfer hook program that owns the validation account. */
-    transferHookProgram: Address;
+    transferHookProgram: InstructionAccountInput;
     /** The validation account. Derived via `findExtraAccountMetaListPda` if omitted. */
-    extraAccountMetaList?: Address;
+    extraAccountMetaList?: InstructionAccountInput;
 };
 
 export type DefaultInitializeExtraAccountMetaListInstructionAsyncConfig = {
     /** The system program. Defaults to the canonical system program address. */
-    systemProgram?: Address;
+    systemProgram?: Address | HasAddress;
 };
 
-function getAuthorityMeta(authority: Address | TransactionSigner): AccountMeta<Address> | AccountSignerMeta<Address> {
-    return typeof authority === 'string'
-        ? { address: authority, role: AccountRole.READONLY_SIGNER }
-        : { address: authority.address, role: AccountRole.READONLY_SIGNER, signer: authority };
+function getAuthorityMeta(authority: Address | HasAddress): AccountMeta<Address> | AccountSignerMeta<Address> {
+    if (typeof authority === 'string') {
+        return { address: authority, role: AccountRole.READONLY_SIGNER };
+    }
+    return isTransactionSigner(authority)
+        ? { address: authority.address, role: AccountRole.READONLY_SIGNER, signer: authority }
+        : { address: authority.address, role: AccountRole.READONLY_SIGNER };
 }
 
 /**
@@ -760,22 +891,33 @@ export async function getDefaultInitializeExtraAccountMetaListInstructionAsync(
     input: DefaultExtraAccountMetaListInstructionAsyncInput,
     config?: DefaultInitializeExtraAccountMetaListInstructionAsyncConfig,
 ): Promise<Instruction> {
+    const mint = getAddressFromResolvedInstructionAccount('mint', input.mint);
+    const transferHookProgram = getAddressFromResolvedInstructionAccount(
+        'transferHookProgram',
+        input.transferHookProgram,
+    );
     const [extraAccountMetaList] = input.extraAccountMetaList
-        ? [input.extraAccountMetaList]
-        : await findExtraAccountMetaListPda({ mint: input.mint }, { programAddress: input.transferHookProgram });
+        ? [getAddressFromResolvedInstructionAccount('extraAccountMetaList', input.extraAccountMetaList)]
+        : await findExtraAccountMetaListPda({ mint }, { programAddress: transferHookProgram });
 
     return {
         accounts: [
             { address: extraAccountMetaList, role: AccountRole.WRITABLE },
-            { address: input.mint, role: AccountRole.READONLY },
+            { address: mint, role: AccountRole.READONLY },
             getAuthorityMeta(input.authority),
-            { address: config?.systemProgram ?? SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
+            {
+                address: getAddressFromResolvedInstructionAccount(
+                    'systemProgram',
+                    config?.systemProgram ?? SYSTEM_PROGRAM_ADDRESS,
+                ),
+                role: AccountRole.READONLY,
+            },
         ],
         data: getExtraAccountMetaListInstructionData(
             INITIALIZE_EXTRA_ACCOUNT_META_LIST_DISCRIMINATOR,
             input.extraAccountMetas,
         ),
-        programAddress: input.transferHookProgram,
+        programAddress: transferHookProgram,
     };
 }
 
@@ -790,33 +932,38 @@ export async function getDefaultInitializeExtraAccountMetaListInstructionAsync(
 export async function getDefaultUpdateExtraAccountMetaListInstructionAsync(
     input: DefaultExtraAccountMetaListInstructionAsyncInput,
 ): Promise<Instruction> {
+    const mint = getAddressFromResolvedInstructionAccount('mint', input.mint);
+    const transferHookProgram = getAddressFromResolvedInstructionAccount(
+        'transferHookProgram',
+        input.transferHookProgram,
+    );
     const [extraAccountMetaList] = input.extraAccountMetaList
-        ? [input.extraAccountMetaList]
-        : await findExtraAccountMetaListPda({ mint: input.mint }, { programAddress: input.transferHookProgram });
+        ? [getAddressFromResolvedInstructionAccount('extraAccountMetaList', input.extraAccountMetaList)]
+        : await findExtraAccountMetaListPda({ mint }, { programAddress: transferHookProgram });
 
     return {
         accounts: [
             { address: extraAccountMetaList, role: AccountRole.WRITABLE },
-            { address: input.mint, role: AccountRole.READONLY },
+            { address: mint, role: AccountRole.READONLY },
             getAuthorityMeta(input.authority),
         ],
         data: getExtraAccountMetaListInstructionData(
             UPDATE_EXTRA_ACCOUNT_META_LIST_DISCRIMINATOR,
             input.extraAccountMetas,
         ),
-        programAddress: input.transferHookProgram,
+        programAddress: transferHookProgram,
     };
 }
 
 export type TransferCheckedWithTransferHookInstructionAsyncInput = {
     /** The source account. */
-    source: Address;
+    source: InstructionAccountInput;
     /** The token mint. */
-    mint: Address;
+    mint: InstructionAccountInput;
     /** The destination account. */
-    destination: Address;
+    destination: InstructionAccountInput;
     /** The source account's owner/delegate, or its multisignature account. */
-    authority: Address | TransactionSigner;
+    authority: InstructionAccountInput | InstructionSignerInput;
     amount: number | bigint;
     decimals: number;
     /** The signer accounts for a multisignature authority. */
@@ -825,7 +972,14 @@ export type TransferCheckedWithTransferHookInstructionAsyncInput = {
 
 export type TransferCheckedWithTransferHookInstructionAsyncConfig = {
     /** The token program the mint belongs to. Defaults to Token-2022. */
-    tokenProgram?: Address;
+    tokenProgram?: Address | HasAddress;
+    /**
+     * Wallet whose ATA is `destination`, when an earlier instruction in this transaction creates it.
+     * Throws if `destination` isn't that ATA.
+     */
+    recipient?: InstructionAccountInput;
+    /** The associated token program `recipient`'s account is derived with. Defaults to the ATA program. */
+    associatedTokenProgram?: Address | HasAddress;
 };
 
 /**
@@ -847,7 +1001,6 @@ export async function getTransferCheckedWithTransferHookInstructionAsync(
     input: TransferCheckedWithTransferHookInstructionAsyncInput,
     config?: TransferCheckedWithTransferHookInstructionAsyncConfig,
 ): Promise<Instruction> {
-    const programAddress = config?.tokenProgram ?? TOKEN_2022_PROGRAM_ADDRESS;
     const instruction = getTransferCheckedInstruction(
         {
             amount: input.amount,
@@ -858,27 +1011,40 @@ export async function getTransferCheckedWithTransferHookInstructionAsync(
             multiSigners: input.multiSigners,
             source: input.source,
         },
-        { programAddress },
+        { programAddress: config?.tokenProgram },
     );
 
-    const { data: mint } = await fetchMint(client.rpc, input.mint);
-    const transferHook = (unwrapOption(mint.extensions) ?? []).find(
+    await assertDestinationIsRecipientAta({
+        associatedTokenProgram: config?.associatedTokenProgram,
+        destination: input.destination,
+        mint: input.mint,
+        recipient: config?.recipient,
+        tokenProgram: config?.tokenProgram,
+    });
+
+    const mint = await fetchMint(client.rpc, getAddressFromResolvedInstructionAccount('mint', input.mint));
+    const transferHook = (unwrapOption(mint.data.extensions) ?? []).find(
         (extension): extension is Extract<Extension, { __kind: 'TransferHook' }> => extension.__kind === 'TransferHook',
     );
     if (!transferHook) {
         return instruction;
     }
 
-    const owner = typeof input.authority === 'string' ? input.authority : input.authority.address;
-    const extraMetas = await resolveExtraAccountMetasForExecute({
-        amount: input.amount,
-        destination: input.destination,
-        mint: input.mint,
-        owner,
-        rpc: client.rpc,
-        source: input.source,
-        transferHookProgramAddress: transferHook.programId,
-    });
+    const extraMetas = await resolveExtraAccountMetasForExecuteWithMint(
+        {
+            amount: input.amount,
+            associatedTokenProgram: config?.associatedTokenProgram,
+            destination: input.destination,
+            mint: input.mint,
+            owner: input.authority,
+            recipient: config?.recipient,
+            rpc: client.rpc,
+            source: input.source,
+            tokenProgram: config?.tokenProgram,
+            transferHookProgramAddress: transferHook.programId,
+        },
+        mint,
+    );
 
     return { ...instruction, accounts: [...instruction.accounts, ...extraMetas] };
 }
