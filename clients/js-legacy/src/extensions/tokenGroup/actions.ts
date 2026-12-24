@@ -1,4 +1,4 @@
-import type { ConfirmOptions, Connection, PublicKey, Signer, TransactionSignature } from '@solana/web3.js';
+import type { Commitment, ConfirmOptions, Connection, PublicKey, Signer, TransactionSignature } from '@solana/web3.js';
 import { sendAndConfirmTransaction, SystemProgram, Transaction } from '@solana/web3.js';
 import {
     createInitializeGroupInstruction,
@@ -11,6 +11,27 @@ import {
 
 import { TOKEN_2022_PROGRAM_ID } from '../../constants.js';
 import { getSigners } from '../../actions/internal.js';
+import { TokenAccountNotFoundError } from '../../errors.js';
+import { ExtensionType, getNewAccountLenForExtensionLen } from '../extensionType.js';
+
+async function getAdditionalRentForExtension(
+    connection: Connection,
+    address: PublicKey,
+    extensionType: ExtensionType,
+    extensionLen: number,
+    commitment: Commitment | undefined,
+    programId: PublicKey,
+): Promise<number> {
+    const info = await connection.getAccountInfo(address, commitment);
+    if (!info) {
+        throw new TokenAccountNotFoundError();
+    }
+
+    const newAccountLen = getNewAccountLenForExtensionLen(info, address, extensionType, extensionLen, programId);
+    const newRentExemptMinimum = await connection.getMinimumBalanceForRentExemption(newAccountLen);
+
+    return newRentExemptMinimum - info.lamports;
+}
 
 /**
  * Initialize a new `Group`
@@ -86,14 +107,22 @@ export async function tokenGroupInitializeGroupWithRentTransfer(
 ): Promise<TransactionSignature> {
     const [mintAuthorityPublicKey, signers] = getSigners(mintAuthority, multiSigners);
 
-    const lamports = await connection.getMinimumBalanceForRentExemption(TOKEN_GROUP_SIZE);
+    const transaction = new Transaction();
 
-    const transaction = new Transaction().add(
-        SystemProgram.transfer({
-            fromPubkey: payer.publicKey,
-            toPubkey: mint,
-            lamports,
-        }),
+    const lamports = await getAdditionalRentForExtension(
+        connection,
+        mint,
+        ExtensionType.TokenGroup,
+        TOKEN_GROUP_SIZE,
+        confirmOptions?.commitment,
+        programId,
+    );
+
+    if (lamports > 0) {
+        transaction.add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: mint, lamports }));
+    }
+
+    transaction.add(
         createInitializeGroupInstruction({
             programId,
             group: mint,
@@ -259,14 +288,22 @@ export async function tokenGroupMemberInitializeWithRentTransfer(
 ): Promise<TransactionSignature> {
     const [mintAuthorityPublicKey, signers] = getSigners(mintAuthority, multiSigners);
 
-    const lamports = await connection.getMinimumBalanceForRentExemption(TOKEN_GROUP_MEMBER_SIZE);
+    const transaction = new Transaction();
 
-    const transaction = new Transaction().add(
-        SystemProgram.transfer({
-            fromPubkey: payer.publicKey,
-            toPubkey: mint,
-            lamports,
-        }),
+    const lamports = await getAdditionalRentForExtension(
+        connection,
+        mint,
+        ExtensionType.TokenGroupMember,
+        TOKEN_GROUP_MEMBER_SIZE,
+        confirmOptions?.commitment,
+        programId,
+    );
+
+    if (lamports > 0) {
+        transaction.add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: mint, lamports }));
+    }
+
+    transaction.add(
         createInitializeMemberInstruction({
             programId,
             member: mint,

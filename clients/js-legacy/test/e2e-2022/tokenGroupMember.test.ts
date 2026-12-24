@@ -141,5 +141,8 @@ describe('tokenGroupMember', async () => {
         const mintInfo = await getMint(connection, memberMint.publicKey, undefined, TEST_PROGRAM_ID);
         const member = getTokenGroupMemberState(mintInfo);
         expect(member).to.deep.equal(tokenGroupMember);
+
+        const info = await connection.getAccountInfo(memberMint.publicKey);
+        expect(info!.lamports).to.eql(await connection.getMinimumBalanceForRentExemption(info!.data.length));
     });
 });

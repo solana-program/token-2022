@@ -131,6 +131,9 @@ describe('tokenGroup', async () => {
         const mintInfo = await getMint(connection, mint.publicKey, undefined, TEST_PROGRAM_ID);
         const group = getTokenGroupState(mintInfo);
         expect(group).to.deep.equal(tokenGroup);
+
+        const info = await connection.getAccountInfo(mint.publicKey);
+        expect(info!.lamports).to.eql(await connection.getMinimumBalanceForRentExemption(info!.data.length));
     });
 
     it('can update max size', async () => {
