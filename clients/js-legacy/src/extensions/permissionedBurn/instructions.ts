@@ -1,12 +1,13 @@
 import { Buffer } from 'buffer';
 import { struct, u8 } from '@solana/buffer-layout';
-import { publicKey, u64 } from '@solana/buffer-layout-utils';
+import { publicKey } from '@solana/buffer-layout-utils';
 import type { PublicKey, Signer } from '@solana/web3.js';
 import { TransactionInstruction } from '@solana/web3.js';
 import { programSupportsExtensions, TOKEN_2022_PROGRAM_ID } from '../../constants.js';
 import { TokenUnsupportedInstructionError } from '../../errors.js';
 import { addSigners } from '../../instructions/internal.js';
 import { TokenInstruction } from '../../instructions/types.js';
+import { u64 } from '../../serialization.js';
 
 export enum PermissionedBurnInstruction {
     Initialize = 0,

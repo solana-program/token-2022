@@ -1,7 +1,25 @@
 import { Buffer } from 'buffer';
 import { Layout } from '@solana/buffer-layout';
-import { publicKey, u64 } from '@solana/buffer-layout-utils';
+import { publicKey, u64 as legacyU64 } from '@solana/buffer-layout-utils';
 import type { PublicKey } from '@solana/web3.js';
+
+class BrowserU64 extends Layout<bigint> {
+    decode(bytes: Uint8Array, offset = 0): bigint {
+        return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(offset, true);
+    }
+
+    encode(value: bigint, bytes: Uint8Array, offset = 0): number {
+        if (typeof value !== 'bigint') throw new TypeError('Expected a bigint');
+        if (value < BigInt(0) || value > BigInt('0xffffffffffffffff')) throw new RangeError('u64 out of range');
+        new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).setBigUint64(offset, value, true);
+        return this.span;
+    }
+}
+
+export function u64(property?: string): Layout<bigint> {
+    // bigint-buffer's browser build reads Buffer from the global scope.
+    return typeof globalThis.Buffer === 'undefined' ? new BrowserU64(8, property) : legacyU64(property);
+}
 
 export class COptionPublicKeyLayout extends Layout<PublicKey | null> {
     private publicKeyLayout: Layout<PublicKey>;

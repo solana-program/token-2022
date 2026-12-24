@@ -1,9 +1,9 @@
 import { Buffer } from 'buffer';
-import { u64 } from '@solana/buffer-layout-utils';
 import type { Connection, PublicKey, Signer, TransactionError } from '@solana/web3.js';
 import { Transaction } from '@solana/web3.js';
 import { TOKEN_PROGRAM_ID } from '../constants.js';
 import { createUiAmountToAmountInstruction } from '../instructions/uiAmountToAmount.js';
+import { u64 } from '../serialization.js';
 
 /**
  * Amount as a string using mint-prescribed decimals
