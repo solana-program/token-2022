@@ -1,11 +1,12 @@
 import { Buffer } from 'buffer';
 import type { Layout } from '@solana/buffer-layout';
 import { struct, u16 } from '@solana/buffer-layout';
-import { publicKey, u64 } from '@solana/buffer-layout-utils';
+import { publicKey } from '@solana/buffer-layout-utils';
 import { PublicKey } from '@solana/web3.js';
 import type { Account } from '../../state/account.js';
 import type { Mint } from '../../state/mint.js';
 import { ExtensionType, getExtensionData } from '../extensionType.js';
+import { u64 } from '../../serialization.js';
 
 export const MAX_FEE_BASIS_POINTS = 10000;
 export const ONE_IN_BASIS_POINTS = BigInt(MAX_FEE_BASIS_POINTS);

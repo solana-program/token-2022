@@ -1,8 +1,9 @@
 import { f64, struct } from '@solana/buffer-layout';
-import { publicKey, u64 } from '@solana/buffer-layout-utils';
+import { publicKey } from '@solana/buffer-layout-utils';
 import { PublicKey } from '@solana/web3.js';
 import type { Mint } from '../../state/mint.js';
 import { ExtensionType, getExtensionData } from '../extensionType.js';
+import { u64 } from '../../serialization.js';
 
 export interface ScaledUiAmountConfig {
     authority: PublicKey | null;
