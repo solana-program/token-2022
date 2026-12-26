@@ -1328,7 +1328,7 @@ async fn command_transfer(
     no_wait: bool,
     allow_non_system_account_recipient: bool,
     transfer_hook_accounts: Option<Vec<AccountMeta>>,
-    confidential_transfer_args: Option<ConfidentialTransferArgs>,
+    mut confidential_transfer_args: Option<ConfidentialTransferArgs>,
 ) -> CommandResult {
     let mint_info = config
         .get_mint_info(&token_pubkey, mint_decimals, None)
@@ -1380,11 +1380,12 @@ async fn command_transfer(
     };
 
     // the sender balance
-    let sender_balance = if config.sign_only {
+    let sender_account = if config.sign_only {
         None
     } else {
-        Some(token.get_account_info(&sender).await?.base.amount)
+        Some(token.get_account_info(&sender).await?)
     };
+    let sender_balance = sender_account.as_ref().map(|account| account.base.amount);
 
     // the amount the user wants to transfer, as a u64
     let transfer_balance = match ui_amount {
@@ -1398,7 +1399,17 @@ async fn command_transfer(
                     .to_string()
                     .into());
             }
-            sender_balance.unwrap()
+            if let Some(args) = &mut confidential_transfer_args {
+                let (available_balance, sender_keys) = confidential_available_balance(
+                    sender_account.as_ref().unwrap(),
+                    args.sender_keys.take(),
+                    args.sender_signer.as_ref(),
+                )?;
+                args.sender_keys = Some(sender_keys);
+                available_balance
+            } else {
+                sender_balance.unwrap()
+            }
         }
     };
 
@@ -2226,7 +2237,7 @@ async fn command_burn(
     memo: Option<String>,
     bulk_signers: BulkSigners,
     use_confidential: bool,
-    account_keys: Option<(ElGamalKeypair, AeKey)>,
+    mut account_keys: Option<(ElGamalKeypair, AeKey)>,
     owner_signer: Arc<dyn Signer>,
 ) -> CommandResult {
     let decimals = if use_unchecked_instruction {
@@ -2254,7 +2265,18 @@ async fn command_burn(
                     .to_string()
                     .into());
             }
-            token.get_account_info(&account).await?.base.amount
+            let source_account = token.get_account_info(&account).await?;
+            if use_confidential {
+                let (available_balance, source_keys) = confidential_available_balance(
+                    &source_account,
+                    account_keys.take(),
+                    owner_signer.as_ref(),
+                )?;
+                account_keys = Some(source_keys);
+                available_balance
+            } else {
+                source_account.base.amount
+            }
         }
     };
 
@@ -3566,6 +3588,21 @@ fn confidential_keys_matching(
         }
         None => derive_confidential_keys_matching(signer, expected_elgamal_pubkey),
     }
+}
+
+/// Decrypts the available balance of an account, for commands that take the
+/// `ALL` keyword. Also returns the keys, so that they are only derived once.
+fn confidential_available_balance(
+    account: &StateWithExtensionsOwned<Account>,
+    custom_keys: Option<(ElGamalKeypair, AeKey)>,
+    signer: &dyn Signer,
+) -> Result<(u64, (ElGamalKeypair, AeKey)), Error> {
+    let extension = account
+        .get_extension::<ConfidentialTransferAccount>()
+        .map_err(|_| "Account is not configured for confidential transfers")?;
+    let keys = confidential_keys_matching(custom_keys, signer, &extension.elgamal_pubkey)?;
+    let available_balance = decrypt_available_balance(extension, &keys.0, &keys.1)?;
+    Ok((available_balance, keys))
 }
 
 /// Decrypts the pending and available balances using custom key files or keys
