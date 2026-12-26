@@ -108,9 +108,30 @@ export const ExtraAccountMetaAccountDataLayout = struct<ExtraAccountMetaAccountD
     ExtraAccountMetaListLayout.replicate('extraAccountsList'),
 ]);
 
-/** Unpack an extra account metas account and parse the data into a list of ExtraAccountMetas */
+const DISCRIMINATOR_SIZE = 8;
+const LIST_PREFIX_SIZE = DISCRIMINATOR_SIZE + 4; // followed by a u32 length
+const EXECUTE_DISCRIMINATOR = Buffer.from([105, 37, 101, 197, 75, 251, 102, 26]);
+
+// The account can store lists for several instructions, each prefixed by the instruction's discriminator.
+// Without a list for `Execute`, this is the offset of the first one.
+function getExecuteListOffset(data: Buffer): number {
+    let offset = 0;
+    while (offset + LIST_PREFIX_SIZE <= data.length) {
+        const discriminator = data.subarray(offset, offset + DISCRIMINATOR_SIZE);
+        if (discriminator.equals(EXECUTE_DISCRIMINATOR)) return offset;
+        // Zeroes mark the end of the lists
+        if (discriminator.every(byte => byte === 0)) break;
+        offset += LIST_PREFIX_SIZE + data.readUInt32LE(offset + DISCRIMINATOR_SIZE);
+    }
+    return 0;
+}
+
+/** Unpack an extra account metas account and parse its list for `Execute` into a list of ExtraAccountMetas */
 export function getExtraAccountMetas(account: AccountInfo<Buffer>): ExtraAccountMeta[] {
-    const extraAccountsList = ExtraAccountMetaAccountDataLayout.decode(account.data).extraAccountsList;
+    const { extraAccountsList } = ExtraAccountMetaAccountDataLayout.decode(
+        account.data,
+        getExecuteListOffset(account.data),
+    );
     return extraAccountsList.extraAccounts.slice(0, extraAccountsList.count);
 }
 

@@ -518,6 +518,49 @@ describe('resolveExtraAccountMetasForExecute', () => {
         ]);
     });
 
+    it('resolves the `Execute` list when another list comes first', async () => {
+        const client = await createTestClient();
+        const extraAccount = address('AKPu7hnbAfsjixnPvGReDbmAYUJErkw8H6cRc3ohh2xf');
+        const [validateStatePubkey] = await findExtraAccountMetaListPda(
+            { mint },
+            { programAddress: transferHookProgramId },
+        );
+        const list = (discriminator: number[], extraAddress: Address) => {
+            const data = new Uint8Array(
+                getExtraAccountMetasEncoder().encode([
+                    { config: { __kind: 'Literal', address: extraAddress }, isSigner: false, isWritable: true },
+                ]),
+            );
+            data.set(discriminator, 0);
+            new DataView(data.buffer).setUint32(8, data.length - 12, true);
+            return data;
+        };
+        setAccountData(
+            client.svm,
+            validateStatePubkey,
+            new Uint8Array([
+                ...list([1, 2, 3, 4, 5, 6, 7, 8], plainAddress),
+                ...list([105, 37, 101, 197, 75, 251, 102, 26], extraAccount),
+            ]),
+        );
+
+        const resolved = await resolveExtraAccountMetasForExecute({
+            amount: 1n,
+            destination: address('C1ockyE1TGaXK1gN3iF6Fz9tnhr2Q3vsdjPHXm44rQnU'),
+            mint,
+            owner: address('D5jyaVjrWuq7ostc8JYywr3QDPtM6y6TZKG1TgRhZYSp'),
+            rpc: client.rpc,
+            source: plainAddress,
+            transferHookProgramAddress: transferHookProgramId,
+        });
+
+        expect(resolved).toEqual([
+            { address: extraAccount, role: AccountRole.WRITABLE },
+            { address: transferHookProgramId, role: AccountRole.READONLY },
+            { address: validateStatePubkey, role: AccountRole.READONLY },
+        ]);
+    });
+
     it('de-escalates an extra account duplicating the owner', async () => {
         const client = await createTestClient();
         const source = plainAddress;

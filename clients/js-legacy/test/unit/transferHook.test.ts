@@ -349,6 +349,27 @@ describe('transferHook', () => {
             expect(parsedExtraAccounts[4].isWritable).to.equal(false);
         });
 
+        it('parses the `Execute` list when another list comes first', () => {
+            const list = (discriminator: number[], extraAccounts: Buffer[]) => {
+                const prefix = Buffer.alloc(16);
+                prefix.set(discriminator, 0);
+                prefix.writeUInt32LE(4 + ExtraAccountMetaLayout.span * extraAccounts.length, 8);
+                prefix.writeUInt32LE(extraAccounts.length, 12);
+                return Buffer.concat([prefix, ...extraAccounts]);
+            };
+            const parsedExtraAccounts = getExtraAccountMetas({
+                data: Buffer.concat([
+                    list([1, 2, 3, 4, 5, 6, 7, 8], [plainExtraAccount]),
+                    list([105, 37, 101, 197, 75, 251, 102, 26], [pdaExtraAccount, pdaExtraAccountWithProgramId]),
+                ]),
+                owner: PublicKey.default,
+                executable: false,
+                lamports: 0,
+            });
+
+            expect(parsedExtraAccounts.map(({ discriminator }) => discriminator)).to.eql([1, 128]);
+        });
+
         it('can resolve extra metas', async () => {
             const resolvedPlainAccount = await resolveExtraAccountMeta(
                 connection,

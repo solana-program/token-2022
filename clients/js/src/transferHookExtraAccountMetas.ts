@@ -3,6 +3,7 @@ import {
     addDecoderSizePrefix,
     addEncoderSizePrefix,
     combineCodec,
+    containsBytes,
     createDecoder,
     downgradeRoleToNonSigner,
     downgradeRoleToReadonly,
@@ -231,6 +232,26 @@ export function getExtraAccountMetaCodec(): Codec<ExtraAccountMeta> {
 // length before the list of extra account metas itself.
 const EXTRA_ACCOUNT_METAS_ACCOUNT_DATA_PREFIX_SIZE = 8 + 4;
 
+const EXECUTE_INSTRUCTION_DISCRIMINATOR = new Uint8Array([105, 37, 101, 197, 75, 251, 102, 26]);
+
+// The account can store lists for several instructions, each prefixed by the instruction's
+// discriminator. Without a list for `Execute`, this is the offset of the first one.
+function getExecuteListOffset(bytes: ReadonlyUint8Array, firstOffset: number): number {
+    let offset = firstOffset;
+    while (offset + EXTRA_ACCOUNT_METAS_ACCOUNT_DATA_PREFIX_SIZE <= bytes.length) {
+        if (containsBytes(bytes, EXECUTE_INSTRUCTION_DISCRIMINATOR, offset)) {
+            return offset;
+        }
+        // Zeroes mark the end of the lists.
+        if (containsBytes(bytes, new Uint8Array(8), offset)) {
+            break;
+        }
+        const [length] = getU32Decoder().read(bytes, offset + 8);
+        offset += EXTRA_ACCOUNT_METAS_ACCOUNT_DATA_PREFIX_SIZE + length;
+    }
+    return firstOffset;
+}
+
 /**
  * Encodes a list of `ExtraAccountMeta`s into a transfer hook validation account's data, skipping
  * the 8-byte account discriminator and 4-byte length prefix and writing the list's `u32` count.
@@ -243,9 +264,9 @@ export function getExtraAccountMetasEncoder(): Encoder<ExtraAccountMeta[]> {
 }
 
 /**
- * Decodes a transfer hook validation account's data into its list of `ExtraAccountMeta`s, skipping
- * the 8-byte account discriminator and 4-byte length prefix and bounding the list by its `u32`
- * count.
+ * Decodes a transfer hook validation account's data into its list of `ExtraAccountMeta`s for
+ * `Execute`, skipping the 8-byte account discriminator and 4-byte length prefix and bounding the
+ * list by its `u32` count.
  *
  * Asserts the data is at least as long as the account prefix before reading, so a malformed
  * validation account fails with a clear error rather than decoding garbage.
@@ -264,7 +285,7 @@ export function getExtraAccountMetasDecoder(): Decoder<ExtraAccountMeta[]> {
                         `${EXTRA_ACCOUNT_METAS_ACCOUNT_DATA_PREFIX_SIZE}-byte account prefix.`,
                 );
             }
-            return decoder.read(bytes, offset);
+            return decoder.read(bytes, getExecuteListOffset(bytes, offset));
         },
     });
 }
@@ -665,8 +686,6 @@ export function deEscalateAccountMeta(
 
     return { address: accountMeta.address, role };
 }
-
-const EXECUTE_INSTRUCTION_DISCRIMINATOR = new Uint8Array([105, 37, 101, 197, 75, 251, 102, 26]);
 
 function getExecuteInstructionData(amount: bigint): ReadonlyUint8Array {
     const data = new Uint8Array(16);
