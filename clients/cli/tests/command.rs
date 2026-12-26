@@ -144,6 +144,7 @@ async fn main() {
         async_trial!(wrapped_sol, test_validator, payer),
         async_trial!(transfer, test_validator, payer),
         async_trial!(transfer_fund_recipient, test_validator, payer),
+        async_trial!(transfer_fund_recipient_with_fee, test_validator, payer),
         async_trial!(transfer_non_standard_recipient, test_validator, payer),
         async_trial!(allow_non_system_account_recipient, test_validator, payer),
         async_trial!(close_account, test_validator, payer),
@@ -1623,6 +1624,66 @@ async fn transfer_fund_recipient(test_validator: &TestValidator, payer: &Keypair
             spl_token_2022::ui_amount_to_amount(90.0, TEST_DECIMALS)
         );
     }
+}
+
+async fn transfer_fund_recipient_with_fee(test_validator: &TestValidator, payer: &Keypair) {
+    let config =
+        test_config_with_default_signer(test_validator, payer, &spl_token_2022_interface::id());
+    let token = Keypair::new();
+    let token_file = NamedTempFile::new().unwrap();
+    write_keypair_file(&token, &token_file).unwrap();
+    let mint = token.pubkey();
+    process_test_command(
+        &config,
+        payer,
+        &[
+            "spl-token",
+            CommandName::CreateToken.into(),
+            token_file.path().to_str().unwrap(),
+            "--transfer-fee",
+            "100",
+            "10000000000",
+        ],
+    )
+    .await
+    .unwrap();
+
+    let source = create_associated_account(&config, payer, &mint, &payer.pubkey()).await;
+    mint_tokens(&config, payer, mint, 100.0, source)
+        .await
+        .unwrap();
+    let recipient = Keypair::new().pubkey();
+    process_test_command(
+        &config,
+        payer,
+        &[
+            "spl-token",
+            CommandName::Transfer.into(),
+            "--fund-recipient",
+            "--allow-unfunded-recipient",
+            &mint.to_string(),
+            "100",
+            &recipient.to_string(),
+            "--expected-fee",
+            "1",
+        ],
+    )
+    .await
+    .unwrap();
+
+    let destination =
+        get_associated_token_address_with_program_id(&recipient, &mint, &config.program_id);
+    let account = config.rpc_client.get_account(&destination).await.unwrap();
+    let state = StateWithExtensionsOwned::<Account>::unpack(account.data).unwrap();
+    assert_eq!(
+        state.base.amount,
+        spl_token_2022::ui_amount_to_amount(99.0, TEST_DECIMALS)
+    );
+    let extension = state.get_extension::<TransferFeeAmount>().unwrap();
+    assert_eq!(
+        u64::from(extension.withheld_amount),
+        spl_token_2022::ui_amount_to_amount(1.0, TEST_DECIMALS)
+    );
 }
 
 async fn transfer_non_standard_recipient(test_validator: &TestValidator, payer: &Keypair) {

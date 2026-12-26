@@ -1661,7 +1661,7 @@ async fn command_transfer(
 
     // ...and, finally, the transfer
     let tx_responses = match (fundable_owner, maybe_fee, confidential_transfer_args) {
-        (Some(recipient_owner), None, None) => {
+        (Some(recipient_owner), _, None) => {
             vec![(
                 "transfer".to_string(),
                 token
@@ -1677,8 +1677,8 @@ async fn command_transfer(
                     .await?,
             )]
         }
-        (Some(_), _, _) => {
-            panic!("Recipient account cannot be created for transfer with fees or confidential transfers");
+        (Some(_), _, Some(_)) => {
+            panic!("Recipient account cannot be created for confidential transfers");
         }
         (None, Some(fee), None) => {
             vec![(

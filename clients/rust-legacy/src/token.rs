@@ -1186,17 +1186,38 @@ where
 
         if let Some(fee) = fee {
             let decimals = self.decimals.ok_or(TokenError::MissingDecimals)?;
-            instructions.push(transfer_fee::instruction::transfer_checked_with_fee(
-                &self.program_id,
-                source,
-                &self.pubkey,
-                destination,
-                authority,
-                &multisig_signers,
-                amount,
-                decimals,
-                fee,
-            )?);
+            instructions.push(
+                if let Some(transfer_hook_accounts) = &self.transfer_hook_accounts {
+                    let mut instruction = transfer_fee::instruction::transfer_checked_with_fee(
+                        &self.program_id,
+                        source,
+                        self.get_address(),
+                        destination,
+                        authority,
+                        &multisig_signers,
+                        amount,
+                        decimals,
+                        fee,
+                    )?;
+                    instruction.accounts.extend(transfer_hook_accounts.clone());
+                    instruction
+                } else {
+                    offchain::create_transfer_checked_with_fee_instruction_with_extra_metas(
+                        &self.program_id,
+                        source,
+                        self.get_address(),
+                        destination,
+                        authority,
+                        &multisig_signers,
+                        amount,
+                        decimals,
+                        fee,
+                        fetch_account_data_fn,
+                    )
+                    .await
+                    .map_err(|_| TokenError::AccountNotFound)?
+                },
+            );
         } else if let Some(decimals) = self.decimals {
             instructions.push(
                 if let Some(transfer_hook_accounts) = &self.transfer_hook_accounts {
