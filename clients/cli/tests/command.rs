@@ -163,6 +163,7 @@ async fn main() {
         async_trial!(transfer_fee, test_validator, payer),
         async_trial!(transfer_fee_basis_point, test_validator, payer),
         async_trial!(confidential_transfer, test_validator, payer),
+        async_trial!(confidential_transfer_all, test_validator, payer),
         async_trial!(confidential_query_ui_conversions, test_validator, payer),
         async_trial!(
             configure_confidential_transfer_partial_failure,
@@ -5126,6 +5127,121 @@ async fn confidential_query_ui_conversions(test_validator: &TestValidator, payer
     );
 }
 
+async fn confidential_transfer_all(test_validator: &TestValidator, payer: &Keypair) {
+    let config =
+        test_config_with_default_signer(test_validator, payer, &spl_token_2022_interface::id());
+    let token = Keypair::new();
+    let token_file = NamedTempFile::new().unwrap();
+    write_keypair_file(&token, &token_file).unwrap();
+    let mint = token.pubkey();
+    process_test_command(
+        &config,
+        payer,
+        &[
+            "spl-token",
+            CommandName::CreateToken.into(),
+            token_file.path().to_str().unwrap(),
+            "--enable-confidential-transfers",
+            "auto",
+        ],
+    )
+    .await
+    .unwrap();
+
+    let source = create_associated_account(&config, payer, &mint, &payer.pubkey()).await;
+    let destination = create_auxiliary_account(&config, payer, mint).await;
+    for account in [&source, &destination] {
+        process_test_command(
+            &config,
+            payer,
+            &[
+                "spl-token",
+                CommandName::ConfigureConfidentialTransferAccount.into(),
+                "--address",
+                &account.to_string(),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+
+    // Keep part of the tokens in the public balance.
+    mint_tokens(&config, payer, mint, 50.0, source)
+        .await
+        .unwrap();
+    process_test_command(
+        &config,
+        payer,
+        &[
+            "spl-token",
+            CommandName::DepositConfidentialTokens.into(),
+            &mint.to_string(),
+            "30",
+        ],
+    )
+    .await
+    .unwrap();
+    process_test_command(
+        &config,
+        payer,
+        &[
+            "spl-token",
+            CommandName::ApplyPendingBalance.into(),
+            &mint.to_string(),
+        ],
+    )
+    .await
+    .unwrap();
+    process_test_command(
+        &config,
+        payer,
+        &[
+            "spl-token",
+            CommandName::Transfer.into(),
+            &mint.to_string(),
+            "ALL",
+            &destination.to_string(),
+            "--confidential",
+        ],
+    )
+    .await
+    .unwrap();
+    process_test_command(
+        &config,
+        payer,
+        &[
+            "spl-token",
+            CommandName::ApplyPendingBalance.into(),
+            "--address",
+            &destination.to_string(),
+        ],
+    )
+    .await
+    .unwrap();
+
+    let (_, aes_key) = derive_confidential_keys(payer).unwrap();
+    for (address, public_balance, confidential_balance) in
+        [(source, 20.0, 0.0), (destination, 0.0, 30.0)]
+    {
+        let account = config.rpc_client.get_account(&address).await.unwrap();
+        let state = StateWithExtensionsOwned::<Account>::unpack(account.data).unwrap();
+        assert_eq!(
+            state.base.amount,
+            spl_token_2022::ui_amount_to_amount(public_balance, TEST_DECIMALS)
+        );
+        let extension = state
+            .get_extension::<ConfidentialTransferAccount>()
+            .unwrap();
+        assert_eq!(
+            aes_key.decrypt(&extension.decryptable_available_balance.try_into().unwrap()),
+            Some(spl_token_2022::ui_amount_to_amount(
+                confidential_balance,
+                TEST_DECIMALS
+            ))
+        );
+    }
+}
+
 async fn confidential_transfer_with_fee(test_validator: &TestValidator, payer: &Keypair) {
     let config =
         test_config_with_default_signer(test_validator, payer, &spl_token_2022_interface::id());
@@ -8608,6 +8724,45 @@ async fn confidential_custom_keys(test_validator: &TestValidator, payer: &Keypai
     )
     .await
     .unwrap();
+
+    process_test_command(
+        &config,
+        payer,
+        &[
+            "spl-token",
+            CommandName::Burn.into(),
+            &account.to_string(),
+            "ALL",
+            "--elgamal-keypair",
+            elgamal_path,
+            "--aes-key",
+            aes_path,
+        ],
+    )
+    .await
+    .unwrap();
+    let result = exec_test_cmd(
+        &config,
+        &[
+            "spl-token",
+            CommandName::Display.into(),
+            &account.to_string(),
+            "--decrypt",
+            "--elgamal-keypair",
+            elgamal_path,
+            "--aes-key",
+            aes_path,
+            "--output",
+            "json-compact",
+        ],
+    )
+    .await
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(
+        value["decryptedConfidentialBalances"]["availableBalance"]["uiAmount"],
+        0.0,
+    );
 
     // Withdraw and empty are illegal on confidential mint-burn mints, so cover
     // those commands on a regular confidential-transfer mint.
