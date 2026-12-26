@@ -482,6 +482,58 @@ async fn success_transfer() {
 }
 
 #[tokio::test]
+async fn success_create_recipient_and_transfer_with_fee() {
+    let authority = Keypair::new();
+    let program_id = Pubkey::new_unique();
+    let token_context = setup_with_fee(Keypair::new(), &program_id, &authority.pubkey())
+        .await
+        .token_context
+        .take()
+        .unwrap();
+    let transfer_amount = TEST_MAXIMUM_FEE;
+    let (alice_account, _) = setup_accounts(
+        &token_context,
+        Keypair::new(),
+        Keypair::new(),
+        transfer_amount,
+    )
+    .await;
+
+    let recipient = Pubkey::new_unique();
+    let destination = token_context.token.get_associated_token_address(&recipient);
+    let fee = TransferFee {
+        epoch: 0.into(),
+        transfer_fee_basis_points: TEST_FEE_BASIS_POINTS.into(),
+        maximum_fee: TEST_MAXIMUM_FEE.into(),
+    }
+    .calculate_fee(transfer_amount)
+    .unwrap();
+
+    token_context
+        .token
+        .create_recipient_associated_account_and_transfer(
+            &alice_account,
+            &destination,
+            &recipient,
+            &token_context.alice.pubkey(),
+            transfer_amount,
+            Some(fee),
+            &[&token_context.alice],
+        )
+        .await
+        .unwrap();
+
+    let state = token_context
+        .token
+        .get_account_info(&destination)
+        .await
+        .unwrap();
+    assert_eq!(state.base.amount, transfer_amount - fee);
+    let extension = state.get_extension::<TransferFeeAmount>().unwrap();
+    assert_eq!(extension.withheld_amount, fee.into());
+}
+
+#[tokio::test]
 async fn success_transfer_with_fee() {
     let authority = Keypair::new();
     let program_id = Pubkey::new_unique();
