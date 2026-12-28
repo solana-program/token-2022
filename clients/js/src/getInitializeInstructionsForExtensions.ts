@@ -1,4 +1,4 @@
-import { Address, Instruction, isNone, isOption, TransactionSigner, wrapNullable } from '@solana/kit';
+import { Address, HasAddress, Instruction, isNone, isOption, TransactionSigner, wrapNullable } from '@solana/kit';
 import type { InstructionAccountInput, InstructionSignerInput } from '@solana/kit/program-client-core';
 
 import {
@@ -12,6 +12,7 @@ import {
     getInitializeDefaultAccountStateInstruction,
     getInitializeGroupMemberPointerInstruction,
     getInitializeGroupPointerInstruction,
+    getInitializeImmutableOwnerInstruction,
     getInitializeInterestBearingMintInstruction,
     getInitializeMetadataPointerInstruction,
     getInitializeMintCloseAuthorityInstruction,
@@ -208,6 +209,26 @@ export function getPostInitializeInstructionsForMintExtensions(
                         maxSize: extension.maxSize,
                     }),
                 ];
+            default:
+                return [];
+        }
+    });
+}
+
+/**
+ * Given a token address and a list of token extensions, returns a list of
+ * instructions that MUST be run _before_ the `initializeAccount` instruction
+ * to properly initialize the given extensions on the token account.
+ */
+export function getPreInitializeInstructionsForTokenExtensions(
+    token: Address,
+    extensions: ExtensionArgs[],
+    config?: { programAddress?: Address | HasAddress },
+): Instruction[] {
+    return extensions.flatMap(extension => {
+        switch (extension.__kind) {
+            case 'ImmutableOwner':
+                return [getInitializeImmutableOwnerInstruction({ account: token }, config)];
             default:
                 return [];
         }
