@@ -14,7 +14,10 @@ import {
 } from '@solana/kit/program-client-core';
 
 import { ExtensionArgs, getInitializeAccountInstruction, TOKEN_2022_PROGRAM_ADDRESS } from './generated';
-import { getPostInitializeInstructionsForTokenExtensions } from './getInitializeInstructionsForExtensions';
+import {
+    getPostInitializeInstructionsForTokenExtensions,
+    getPreInitializeInstructionsForTokenExtensions,
+} from './getInitializeInstructionsForExtensions';
 import { getTokenSize } from './getTokenSize';
 
 export type CreateTokenInstructionPlanInput = {
@@ -63,6 +66,9 @@ export async function getCreateTokenInstructionPlan(
                 programAddress: config?.systemProgram,
             },
         ),
+        ...getPreInitializeInstructionsForTokenExtensions(input.newToken.address, extensions, {
+            programAddress: config?.tokenProgram,
+        }),
         getInitializeAccountInstruction(
             {
                 account: input.newToken.address,

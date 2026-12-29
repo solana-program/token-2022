@@ -61,6 +61,42 @@ it('creates a token account with extensions', async () => {
     });
 });
 
+it('creates a token account with an immutable owner extension', async () => {
+    // Given a mint account and a token owner.
+    const client = await createTestClient();
+    const [mintAuthority, owner, token, mint] = await Promise.all([
+        generateKeyPairSigner(),
+        generateKeyPairSigner(),
+        generateKeyPairSigner(),
+        generateKeyPairSigner(),
+    ]);
+    await client.token2022.instructions.createMint({ newMint: mint, mintAuthority }).sendTransaction();
+
+    // And an immutable owner extension combined with a post-initialize extension.
+    const immutableOwnerExtension = extension('ImmutableOwner', {});
+    const cpiGuardExtension = extension('CpiGuard', { lockCpi: true });
+
+    // When we create and initialize a token account with these extensions.
+    await client.token2022.instructions
+        .createToken({
+            newToken: token,
+            mint: mint.address,
+            owner,
+            extensions: [immutableOwnerExtension, cpiGuardExtension],
+        })
+        .sendTransaction();
+
+    // Then we expect both extensions to be initialized on the token account.
+    expect(await fetchToken(client.rpc, token.address)).toMatchObject(<Account<Token>>{
+        address: token.address,
+        data: {
+            mint: mint.address,
+            owner: owner.address,
+            extensions: some([immutableOwnerExtension, cpiGuardExtension]),
+        },
+    });
+});
+
 it('accepts an address wrapper for the mint', async () => {
     // Given a mint account and a token owner.
     const client = await createTestClient();
