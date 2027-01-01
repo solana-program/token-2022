@@ -6,7 +6,7 @@ use {
     solana_rpc_client::nonblocking::rpc_client::RpcClient,
     solana_rpc_client_api::response::RpcSimulateTransactionResult,
     solana_signature::Signature,
-    solana_transaction::Transaction,
+    solana_transaction::{versioned::VersionedTransaction, Transaction},
     std::{fmt, future::Future, pin::Pin, sync::Arc},
 };
 
@@ -42,6 +42,14 @@ pub trait SendTransactionBanksClient: SendTransaction {
         client: &'a mut BanksClient,
         transaction: Transaction,
     ) -> BoxFuture<'a, ProgramClientResult<Self::Output>>;
+
+    fn send_versioned<'a>(
+        &self,
+        _client: &'a mut BanksClient,
+        _transaction: VersionedTransaction,
+    ) -> BoxFuture<'a, ProgramClientResult<Self::Output>> {
+        Box::pin(async { Err("Versioned transactions are not supported by this client".into()) })
+    }
 }
 
 /// Extends basic `SimulateTransaction` trait with function `simulation` where
@@ -53,6 +61,14 @@ pub trait SimulateTransactionBanksClient: SimulateTransaction {
         client: &'a mut BanksClient,
         transaction: Transaction,
     ) -> BoxFuture<'a, ProgramClientResult<Self::SimulationOutput>>;
+
+    fn simulate_versioned<'a>(
+        &self,
+        _client: &'a mut BanksClient,
+        _transaction: VersionedTransaction,
+    ) -> BoxFuture<'a, ProgramClientResult<Self::SimulationOutput>> {
+        Box::pin(async { Err("Versioned transactions are not supported by this client".into()) })
+    }
 }
 
 /// Send transaction to validator using `BanksClient::process_transaction`.
@@ -71,6 +87,14 @@ impl SendTransactionBanksClient for ProgramBanksClientProcessTransaction {
         &self,
         client: &'a mut BanksClient,
         transaction: Transaction,
+    ) -> BoxFuture<'a, ProgramClientResult<Self::Output>> {
+        self.send_versioned(client, transaction.into())
+    }
+
+    fn send_versioned<'a>(
+        &self,
+        client: &'a mut BanksClient,
+        transaction: VersionedTransaction,
     ) -> BoxFuture<'a, ProgramClientResult<Self::Output>> {
         Box::pin(async move {
             client
@@ -103,6 +127,14 @@ impl SimulateTransactionBanksClient for ProgramBanksClientProcessTransaction {
         client: &'a mut BanksClient,
         transaction: Transaction,
     ) -> BoxFuture<'a, ProgramClientResult<Self::SimulationOutput>> {
+        self.simulate_versioned(client, transaction.into())
+    }
+
+    fn simulate_versioned<'a>(
+        &self,
+        client: &'a mut BanksClient,
+        transaction: VersionedTransaction,
+    ) -> BoxFuture<'a, ProgramClientResult<Self::SimulationOutput>> {
         Box::pin(async move {
             client
                 .simulate_transaction(transaction)
@@ -120,6 +152,14 @@ pub trait SendTransactionRpc: SendTransaction {
         client: &'a RpcClient,
         transaction: &'a Transaction,
     ) -> BoxFuture<'a, ProgramClientResult<Self::Output>>;
+
+    fn send_versioned<'a>(
+        &self,
+        _client: &'a RpcClient,
+        _transaction: &'a VersionedTransaction,
+    ) -> BoxFuture<'a, ProgramClientResult<Self::Output>> {
+        Box::pin(async { Err("Versioned transactions are not supported by this client".into()) })
+    }
 }
 
 /// Extends basic `SimulateTransaction` trait with function `simulate` where
@@ -130,6 +170,14 @@ pub trait SimulateTransactionRpc: SimulateTransaction {
         client: &'a RpcClient,
         transaction: &'a Transaction,
     ) -> BoxFuture<'a, ProgramClientResult<Self::SimulationOutput>>;
+
+    fn simulate_versioned<'a>(
+        &self,
+        _client: &'a RpcClient,
+        _transaction: &'a VersionedTransaction,
+    ) -> BoxFuture<'a, ProgramClientResult<Self::SimulationOutput>> {
+        Box::pin(async { Err("Versioned transactions are not supported by this client".into()) })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -155,6 +203,27 @@ impl SendTransactionRpc for ProgramRpcClientSendTransaction {
     ) -> BoxFuture<'a, ProgramClientResult<Self::Output>> {
         Box::pin(async move {
             if !transaction.is_signed() {
+                return Err("Cannot send transaction: not fully signed".into());
+            }
+
+            client
+                .send_and_confirm_transaction(transaction)
+                .await
+                .map(RpcClientResponse::Signature)
+                .map_err(Into::into)
+        })
+    }
+
+    fn send_versioned<'a>(
+        &self,
+        client: &'a RpcClient,
+        transaction: &'a VersionedTransaction,
+    ) -> BoxFuture<'a, ProgramClientResult<Self::Output>> {
+        Box::pin(async move {
+            if transaction.signatures.len()
+                != usize::from(transaction.message.header().num_required_signatures)
+                || transaction.signatures.contains(&Signature::default())
+            {
                 return Err("Cannot send transaction: not fully signed".into());
             }
 
@@ -199,6 +268,20 @@ impl SimulateTransactionRpc for ProgramRpcClientSendTransaction {
                 .map_err(Into::into)
         })
     }
+
+    fn simulate_versioned<'a>(
+        &self,
+        client: &'a RpcClient,
+        transaction: &'a VersionedTransaction,
+    ) -> BoxFuture<'a, ProgramClientResult<Self::SimulationOutput>> {
+        Box::pin(async move {
+            client
+                .simulate_transaction(transaction)
+                .await
+                .map(|r| RpcClientResponse::Simulation(r.value))
+                .map_err(Into::into)
+        })
+    }
 }
 
 pub type ProgramClientError = Box<dyn std::error::Error + Send + Sync>;
@@ -225,6 +308,22 @@ where
         &self,
         transaction: &Transaction,
     ) -> ProgramClientResult<ST::SimulationOutput>;
+
+    /// Send a versioned transaction if supported by this client.
+    fn send_versioned_transaction<'a>(
+        &'a self,
+        _transaction: &'a VersionedTransaction,
+    ) -> BoxFuture<'a, ProgramClientResult<ST::Output>> {
+        Box::pin(async { Err("Versioned transactions are not supported by this client".into()) })
+    }
+
+    /// Simulate a versioned transaction if supported by this client.
+    fn simulate_versioned_transaction<'a>(
+        &'a self,
+        _transaction: &'a VersionedTransaction,
+    ) -> BoxFuture<'a, ProgramClientResult<ST::SimulationOutput>> {
+        Box::pin(async { Err("Versioned transactions are not supported by this client".into()) })
+    }
 }
 
 #[cfg(feature = "dev-context-only-utils")]
@@ -329,6 +428,26 @@ where
         })
         .await
     }
+
+    fn send_versioned_transaction<'a>(
+        &'a self,
+        transaction: &'a VersionedTransaction,
+    ) -> BoxFuture<'a, ProgramClientResult<ST::Output>> {
+        Box::pin(async move {
+            self.run_in_lock(|client| self.send.send_versioned(client, transaction.clone()))
+                .await
+        })
+    }
+
+    fn simulate_versioned_transaction<'a>(
+        &'a self,
+        transaction: &'a VersionedTransaction,
+    ) -> BoxFuture<'a, ProgramClientResult<ST::SimulationOutput>> {
+        Box::pin(async move {
+            self.run_in_lock(|client| self.send.simulate_versioned(client, transaction.clone()))
+                .await
+        })
+    }
 }
 
 /// Program client for `RpcClient` from crate `solana-client`.
@@ -385,6 +504,20 @@ where
             .get_account_with_commitment(&address, self.client.commitment())
             .await?
             .value)
+    }
+
+    fn send_versioned_transaction<'a>(
+        &'a self,
+        transaction: &'a VersionedTransaction,
+    ) -> BoxFuture<'a, ProgramClientResult<ST::Output>> {
+        self.send.send_versioned(&self.client, transaction)
+    }
+
+    fn simulate_versioned_transaction<'a>(
+        &'a self,
+        transaction: &'a VersionedTransaction,
+    ) -> BoxFuture<'a, ProgramClientResult<ST::SimulationOutput>> {
+        self.send.simulate_versioned(&self.client, transaction)
     }
 }
 

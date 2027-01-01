@@ -308,3 +308,40 @@ async fn transfer() {
         transfer_amount
     );
 }
+
+#[tokio::test]
+async fn mint_to_with_v1_transaction() {
+    let TestContext {
+        token,
+        alice,
+        mint_authority,
+        ..
+    } = TestContext::new().await;
+    let token = token.with_v1_transaction(200_000, 4_000_000, Some(100));
+    token
+        .create_associated_token_account(&alice.pubkey())
+        .await
+        .unwrap();
+    let vault = token.get_associated_token_address(&alice.pubkey());
+    let mint = instruction::mint_to(
+        &spl_token_2022_interface::id(),
+        token.get_address(),
+        &vault,
+        &mint_authority.pubkey(),
+        &[],
+        1,
+    )
+    .unwrap();
+    let simulation = token
+        .simulate_ixs(&[mint], &[&mint_authority])
+        .await
+        .unwrap();
+    assert_eq!(simulation.result, Some(Ok(())));
+    assert_eq!(token.get_account_info(&vault).await.unwrap().base.amount, 0);
+
+    token
+        .mint_to(&vault, &mint_authority.pubkey(), 1, &[&mint_authority])
+        .await
+        .unwrap();
+    assert_eq!(token.get_account_info(&vault).await.unwrap().base.amount, 1);
+}
