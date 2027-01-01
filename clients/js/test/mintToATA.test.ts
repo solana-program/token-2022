@@ -1,7 +1,15 @@
-import { Account, generateKeyPairSigner, none } from '@solana/kit';
+import { Account, address, generateKeyPairSigner, none } from '@solana/kit';
 import { expect, it } from 'vitest';
 
-import { AccountState, TOKEN_2022_PROGRAM_ADDRESS, Token, fetchToken, findAssociatedTokenPda } from '../src';
+import {
+    AccountState,
+    TOKEN_2022_PROGRAM_ADDRESS,
+    Token,
+    fetchToken,
+    findAssociatedTokenPda,
+    getMintToATAInstructionPlan,
+    getMintToATAInstructionPlanAsync,
+} from '../src';
 import { createTestClient } from './_setup';
 
 it('mints to an associated token account at an explicit address', async () => {
@@ -146,4 +154,26 @@ it('accepts address wrappers for the mint, owner and token program override', as
         tokenProgram: TOKEN_2022_PROGRAM_ADDRESS,
     });
     expect(await fetchToken(client.rpc, ata)).toMatchObject({ data: { amount: 1000n } });
+});
+
+it('derives the associated token account from the associatedTokenProgram', async () => {
+    // Given an associated token program at another address.
+    const [payer, mintAuthority, owner, mint] = await Promise.all([
+        generateKeyPairSigner(),
+        generateKeyPairSigner(),
+        generateKeyPairSigner(),
+        generateKeyPairSigner(),
+    ]);
+    const associatedTokenProgram = address('AssocTok11111111111111111111111111111111111');
+    const input = { payer, mint: mint.address, owner: owner.address, mintAuthority, amount: 1_000n, decimals: 2 };
+
+    // When we plan a mint to the owner, with the ATA auto-derived.
+    const plan = await getMintToATAInstructionPlanAsync(input, { associatedTokenProgram });
+
+    // Then the plan uses the ATA derived from that program.
+    const [ata] = await findAssociatedTokenPda(
+        { mint: mint.address, owner: owner.address, tokenProgram: TOKEN_2022_PROGRAM_ADDRESS },
+        { programAddress: associatedTokenProgram },
+    );
+    expect(plan).toEqual(getMintToATAInstructionPlan({ ...input, ata }, { associatedTokenProgram }));
 });
