@@ -85,11 +85,14 @@ export async function getMintToATAInstructionPlanAsync(
     const tokenProgram = config?.tokenProgram ?? TOKEN_2022_PROGRAM_ADDRESS;
     let ata = input.ata;
     if (!ata) {
-        [ata] = await findAssociatedTokenPda({
-            owner: getAddressFromResolvedInstructionAccount('owner', input.owner),
-            tokenProgram,
-            mint: getAddressFromResolvedInstructionAccount('mint', input.mint),
-        });
+        [ata] = await findAssociatedTokenPda(
+            {
+                owner: getAddressFromResolvedInstructionAccount('owner', input.owner),
+                tokenProgram,
+                mint: getAddressFromResolvedInstructionAccount('mint', input.mint),
+            },
+            { programAddress: config?.associatedTokenProgram },
+        );
     }
     return getMintToATAInstructionPlan(
         {
