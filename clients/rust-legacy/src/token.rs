@@ -796,11 +796,10 @@ where
         let memo = self.memo.write().unwrap().take();
         if let Some(memo) = memo.as_ref() {
             let signing_pubkeys = signing_keypairs.pubkeys();
-            if !memo
-                .signers
-                .iter()
-                .all(|signer| signing_pubkeys.contains(signer))
-            {
+            if !memo.signers.iter().all(|signer| {
+                (self.v1_config.is_some() && signer == &payer_key)
+                    || signing_pubkeys.contains(signer)
+            }) {
                 return Err(TokenError::MissingMemoSigner);
             }
         }

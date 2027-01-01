@@ -8,7 +8,7 @@ use {
     solana_system_interface::instruction as system_instruction,
     spl_token_client::{
         client::{ProgramOfflineClient, ProgramRpcClientSendTransaction},
-        token::{ComputeUnitLimit, Token},
+        token::{ComputeUnitLimit, Token, TokenError},
     },
     std::sync::Arc,
 };
@@ -62,6 +62,38 @@ async fn builds_configured_v1_message_with_payer_and_authority() {
     assert_eq!(message.instructions.len(), 1);
     assert_eq!(transaction.signatures.len(), 2);
     transaction.verify_and_hash_message().unwrap();
+}
+
+#[tokio::test]
+async fn v1_counts_the_implicit_payer_as_a_memo_signer() {
+    let payer = Arc::new(Keypair::new());
+    let authority = Keypair::new();
+    let instructions = [transfer(&authority.pubkey(), &Address::new_unique())];
+    let token = offline_token(payer.clone());
+    let signers = [&authority];
+
+    token.with_memo("legacy", vec![payer.pubkey()]);
+    assert!(matches!(
+        token.build_transaction(&instructions, &signers).await,
+        Err(TokenError::MissingMemoSigner)
+    ));
+
+    let token = token.with_v1_transaction(200_000, 32 * 1024, None);
+    token.with_memo("missing", vec![payer.pubkey(), Address::new_unique()]);
+    assert!(matches!(
+        token.build_transaction(&instructions, &signers).await,
+        Err(TokenError::MissingMemoSigner)
+    ));
+
+    token.with_memo("signed", vec![payer.pubkey(), authority.pubkey()]);
+    let tx = token
+        .build_transaction(&instructions, &signers)
+        .await
+        .unwrap();
+    let message = v1_message(&tx);
+    assert_eq!(message.instructions.len(), 2);
+    assert_eq!(message.instructions[0].accounts, [0, 1]);
+    tx.verify_and_hash_message().unwrap();
 }
 
 #[tokio::test]
